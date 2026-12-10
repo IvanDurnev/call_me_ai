@@ -1157,6 +1157,42 @@ class CallSessionRoutesTests(unittest.TestCase):
             self.assertIsNotNone(hero)
             self.assertEqual((hero.realtime_settings_json or {}).get("provider"), "openai")
 
+    def test_yandex_hero_configuration_and_call_lifecycle(self) -> None:
+        from app.elevenlabs_relay import claim_browser_call
+        from flask import session as request_session
+
+        self.app.add_url_rule("/ws/yandex/<int:call_id>", "yandex_call", websocket=True)
+        with self.client.session_transaction() as state:
+            state[ADMIN_SESSION_KEY] = self.admin_id
+        saved = self.client.patch("/api/heroes/domovenok-kuzya", json={
+            "provider": "yandex", "yandex_voice": "irina", "yandex_role": "narrator",
+        })
+        self.assertEqual(saved.status_code, 200)
+        hero = saved.json["hero"]
+        self.assertEqual((hero["provider"], hero["yandex_voice"], hero["yandex_role"]), ("yandex", "irina", "narrator"))
+        start = {"character_slug": "domovenok-kuzya", "yandex_streaming": True}
+        self.assertEqual(self.client.post("/api/call-sessions/start", json=start).status_code, 503)
+        self.app.config.update(YANDEX_API_KEY="test-yandex-key", YANDEX_FOLDER_ID="test-folder")
+        self.assertEqual(self.client.post("/api/call-sessions/start", json={"character_slug": start["character_slug"]}).status_code, 400)
+        response = self.client.post("/api/call-sessions/start", json=start)
+        self.assertEqual(response.status_code, 200)
+        call_id = response.json["call_session_id"]
+        self.assertEqual(response.json["socket_path"], f"/ws/yandex/{call_id}")
+        self.assertNotIn("test-yandex-key", response.get_data(as_text=True))
+        with self.app.test_request_context(base_url="https://example.test", headers={"Origin": "https://example.test"}):
+            request_session[APP_USER_SESSION_KEY] = self.user_id
+            self.assertEqual(claim_browser_call(call_id, "yandex")["realtime_settings"]["yandex_voice"], "irina")
+            self.assertIsNone(claim_browser_call(call_id, "yandex"))
+
+        self.assertEqual(self.client.post(f"/api/call-sessions/{call_id}/connected").status_code, 200)
+        transcript = [{"role": "agent", "text": "Привет!"}]
+        response = self.client.post(f"/api/call-sessions/{call_id}/finish", json={"local_conversation_log": transcript})
+        self.assertEqual(response.status_code, 200)
+        with self.app.app_context():
+            call = db.session.get(CallSession, call_id)
+            self.assertEqual(call.status, "finished")
+            self.assertEqual(call.meta_json["conversation_log"], transcript)
+
     def test_update_hero_saves_elevenlabs_llm_setting(self) -> None:
         with self.client.session_transaction() as session:
             session[ADMIN_SESSION_KEY] = self.admin_id

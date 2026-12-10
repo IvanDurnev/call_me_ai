@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('static/call.js', 'utf8');
 
-function setup(buttonLabel = "", relayPath) {
+function setup(buttonLabel = "", relayPath, socketPath) {
   const calls = {timers: 0, connected: 0, finish: [], statuses: [], buttons: []};
   const deadlines = new Map();
   class Socket {
@@ -25,7 +25,7 @@ function setup(buttonLabel = "", relayPath) {
     clearTimeout(id) { deadlines.delete(id); },
     providerConversationId: null, socket: null, callActive: false, connecting: true,
     callQueued: false, queueTimedOut: false, manuallyClosed: false, callSessionId: 7,
-    callConnectedRequest: null, realtimeProvider: 'elevenlabs', characterName: 'Дед Мороз',
+    callConnectedRequest: null, realtimeProvider: socketPath ? 'yandex' : 'elevenlabs', characterName: 'Дед Мороз',
     playbackQueue: [], assistantResponseActive: false,
     providerOutputSampleRate: 16000,
     stopRingbackTone() {}, stopAssistantPlayback() { context.playbackQueue.length = 0; },
@@ -40,16 +40,33 @@ function setup(buttonLabel = "", relayPath) {
     finishCallSession(reason) { calls.finish.push(reason); }, loadWebCallHistory() {},
   };
   vm.createContext(context);
-  for (const name of ['syncCallControls', 'attachCommonSocketHandlers', 'admitElevenLabsCall', 'connectElevenLabs']) {
+  for (const name of ['syncCallControls', 'attachCommonSocketHandlers', 'admitStreamingCall', 'connectStreamingCall']) {
     const start = source.indexOf(`function ${name}(`);
     assert.notEqual(start, -1);
     const next = source.slice(start + 1).search(/\n(?:async )?function /);
     vm.runInContext(source.slice(start, next < 0 ? undefined : start + 1 + next), context);
   }
-  context.connectElevenLabs({signed_url: 'wss://example.invalid', relay_path: relayPath, conversation_initiation_client_data: {}});
+  context.connectStreamingCall({
+    signed_url: 'wss://example.invalid', relay_path: relayPath, socket_path: socketPath,
+    conversation_initiation_client_data: socketPath ? undefined : {},
+  });
   return {context, calls, deadlines, socket: context.socket,
     message: (data) => context.socket.emit('message', {data: JSON.stringify(data)})};
 }
+
+test('Yandex uses the application socket and starts timing with audio', async () => {
+  const {socket, calls, deadlines, message} = setup('', undefined, '/ws/yandex/7');
+  assert.equal(socket.url, 'wss://example.test/ws/yandex/7');
+  await socket.emit('open');
+  await message({type: 'conversation_initiation_metadata'});
+  assert.equal(calls.timers, 0);
+  assert.equal(deadlines.has(15000), true);
+  await message({type: 'audio', audio_event: {audio_base_64: 'AAAA'}});
+  assert.equal(calls.connected, 1);
+  assert.equal(deadlines.has(15000), false);
+  await socket.emit('close', {code: 1000});
+  assert.deepEqual(calls.finish, ['disconnect']);
+});
 
 test('direct timeout retries once without finishing the call or accepting stale events', async () => {
   const {context, calls, deadlines, socket, message} = setup('', '/ws/elevenlabs/7');

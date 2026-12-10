@@ -261,3 +261,13 @@ venv/bin/python -m unittest discover -s tests -p test_tag.py
 работать на открытом поле до следующего раунда.
 
 Проверки новых объектов: `venv/bin/python -m unittest discover -s tests -p 'test_tag*.py'`.
+
+### Звонки через Яндекс AI Studio
+
+Задайте на сервере `YANDEX_API_KEY` и `YANDEX_FOLDER_ID`. Нужен ключ сервисного
+аккаунта с ролью `ai.models.user` и областью `yc.ai.foundationModels.execute`.
+После загрузки настроек откройте «Персонажи», выберите провайдер звонка
+«Яндекс AI Studio», голос LiveTTS и, при необходимости, амплуа. Приложение
+использует Speech Realtime Max TTS Live. Звонки через Яндекс доступны в браузере.
+
+[Настройка доступа и пример Realtime API](https://aistudio.yandex.ru/ru/docs/ai-studio/operations/agents/create-voice-agent)

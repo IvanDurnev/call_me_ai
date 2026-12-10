@@ -110,7 +110,7 @@ def _hero_provider(character: dict) -> str:
     """Return the realtime provider for this hero, falling back to the global env setting."""
     settings = normalize_realtime_settings(character.get("realtime_settings"))
     hero_prov = str(settings.get("provider") or "").strip().lower()
-    if hero_prov in {"openai", "elevenlabs"}:
+    if hero_prov in {"openai", "elevenlabs", "yandex"}:
         return hero_prov
     return _realtime_provider()
 
@@ -135,7 +135,9 @@ def _voice_options() -> dict[str, list[dict[str, str]]]:
                 for item in voices
                 if str(item.get("voice_id") or "").strip()
             ]
-    return {"openai": list(OPENAI_VOICE_OPTIONS), "elevenlabs": el_voices}
+    from .yandex_voices import voice_options
+
+    return {"openai": list(OPENAI_VOICE_OPTIONS), "elevenlabs": el_voices, "yandex": voice_options()}
 
 
 def _elevenlabs_llm_options() -> list[dict[str, str]]:
@@ -173,6 +175,17 @@ def _build_runtime_diagnostics(characters: list[dict]) -> dict[str, dict]:
         hero_prov = _hero_provider(character)
         if hero_prov == "elevenlabs":
             elevenlabs_chars.append(character)
+        elif hero_prov == "yandex":
+            configured = bool(current_app.config.get("YANDEX_API_KEY") and current_app.config.get("YANDEX_FOLDER_ID"))
+            diagnostics[character["slug"]] = {
+                "provider": "yandex",
+                "summary": "Яндекс AI Studio Realtime",
+                "checks": [{
+                    "status": "ok" if configured else "error",
+                    "label": "Доступ к API",
+                    "detail": "Параметры подключения заданы." if configured else "Задайте YANDEX_API_KEY и YANDEX_FOLDER_ID на сервере.",
+                }],
+            }
         else:
             diagnostics[character["slug"]] = {
                 "provider": hero_prov,
@@ -2788,7 +2801,7 @@ def create_hero_api():
     if not name:
         return jsonify({"ok": False, "error": "Hero name is required."}), 400
 
-    settings = normalize_realtime_settings({"provider": payload.get("provider"), "text_chat_model": payload.get("text_chat_model")})
+    settings = normalize_realtime_settings({key: payload.get(key) for key in ("provider", "text_chat_model", "yandex_voice")})
     provider = settings.get("provider") or _realtime_provider()
     elevenlabs_voice_id = str(payload.get("elevenlabs_voice_id") or "").strip()
     if provider == "elevenlabs" and (
@@ -2931,6 +2944,8 @@ def update_hero_api(slug: str):
         "mobile_output_gain": "mobile_output_gain",
         "desktop_output_gain": "desktop_output_gain",
         "instructions_override": "instructions_override",
+        "yandex_voice": "yandex_voice",
+        "yandex_role": "yandex_role",
         "elevenlabs_agent_id": "elevenlabs_agent_id",
         "elevenlabs_llm": "elevenlabs_llm",
         "elevenlabs_turn_eagerness": "elevenlabs_turn_eagerness",
@@ -3281,6 +3296,11 @@ def start_call_session_api():
     if corporate_page_id is not None:
         corporate_instructions = db.session.get(CorporatePage, corporate_page_id).call_instructions or ""
     provider = _hero_provider(character)
+    if provider == "yandex":
+        if not browser_user or payload.get("yandex_streaming") is not True:
+            return jsonify({"ok": False, "error": "Звонки через Яндекс доступны в веб-версии."}), 400
+        if not current_app.config.get("YANDEX_API_KEY") or not current_app.config.get("YANDEX_FOLDER_ID"):
+            return jsonify({"ok": False, "error": "Голосовой сервис Яндекса пока не настроен."}), 503
     call_session = CallSession(
         corporate_page_id=corporate_page_id,
         app_user_id=app_user.id,
@@ -3297,7 +3317,7 @@ def start_call_session_api():
             "character_name": character["name"],
             "provider": provider,
             "created_at": datetime.utcnow().isoformat(),
-            "queue_aware": provider == "elevenlabs" and payload.get("queue_aware") is True,
+            "queue_aware": provider == "yandex" or (provider == "elevenlabs" and payload.get("queue_aware") is True),
             "conversation_log": [],
             "technical_log": [],
         },
@@ -3310,6 +3330,10 @@ def start_call_session_api():
         "provider": provider,
         "call_session_id": call_session.id,
     }
+
+    if provider == "yandex":
+        response_payload["socket_path"] = urlsplit(url_for("yandex_call", call_id=call_session.id)).path
+        return jsonify(response_payload)
 
     if provider == "elevenlabs":
         agent_id = _resolve_elevenlabs_agent_id(character)
@@ -3390,7 +3414,7 @@ def finish_call_session_api(call_session_id: int):
         return jsonify({"ok": True})
 
     payload = request.get_json(silent=True) or {}
-    provider = str(payload.get("provider") or (call_session.meta_json or {}).get("provider") or _realtime_provider()).strip().lower()
+    provider = str((call_session.meta_json or {}).get("provider") or payload.get("provider") or _realtime_provider()).strip().lower()
     conversation_id = str(payload.get("conversation_id") or "").strip()
     local_conversation_log = payload.get("local_conversation_log") if isinstance(payload.get("local_conversation_log"), list) else []
     meta = dict(call_session.meta_json or {})
@@ -3444,7 +3468,7 @@ def finish_call_session_api(call_session_id: int):
             )
             meta["technical_log"] = technical_log[-200:]
 
-    if provider == "elevenlabs" and not meta.get("conversation_log") and local_conversation_log:
+    if provider in {"elevenlabs", "yandex"} and not meta.get("conversation_log") and local_conversation_log:
         normalized_items = []
         for item in local_conversation_log:
             if not isinstance(item, dict):
@@ -3711,6 +3735,8 @@ def _serialize_character(character: dict) -> dict:
     payload["elevenlabs_agent_id"] = realtime_settings.get("elevenlabs_agent_id", "")
     payload["elevenlabs_llm"] = realtime_settings.get("elevenlabs_llm", ELEVENLABS_DEFAULT_LLM)
     payload["elevenlabs_turn_eagerness"] = realtime_settings.get("elevenlabs_turn_eagerness", "normal")
+    payload["yandex_voice"] = realtime_settings.get("yandex_voice", "denis")
+    payload["yandex_role"] = realtime_settings.get("yandex_role", "")
     payload["provider"] = _hero_provider(payload)
     return payload
 

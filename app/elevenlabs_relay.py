@@ -19,10 +19,10 @@ from .services.elevenlabs_audio import get_signed_url
 relay_slots = BoundedSemaphore(32)
 
 
-def claim_retry(call_id):
+def claim_browser_call(call_id, provider):
     from .characters import get_character
     from .corporate import corporate_access
-    from .routes import _current_app_user, _hero_provider, _resolve_elevenlabs_agent_id
+    from .routes import _current_app_user, _hero_provider
 
     origin = urlsplit(request.headers.get("Origin", ""))
     if origin.scheme not in {"https", "http"} or origin.netloc != request.host:
@@ -36,24 +36,30 @@ def claim_retry(call_id):
     if not call or call.status != "active" or call.ended_at:
         return None
     meta = call.meta_json or {}
-    if (meta.get("provider") != "elevenlabs" or not meta.get("relay_allowed")
+    if (meta.get("provider") != provider
             or meta.get("connected_at") or meta.get("relay_used")
             or call.started_at < datetime.utcnow() - timedelta(minutes=2)):
         return None
     character = get_character(call.character_slug, include_inactive=False)
-    if not character or _hero_provider(character) != "elevenlabs":
+    if not character or _hero_provider(character) != provider:
         return None
     if call.corporate_page_id and not corporate_access(user, call.corporate_page_id, call.character_slug):
         return None
-    agent_id = _resolve_elevenlabs_agent_id(character)
-    if not agent_id:
+    if provider == "elevenlabs" and not meta.get("relay_allowed"):
         return None
     call.meta_json = {**meta, "relay_used": True}
     db.session.commit()
-    return agent_id
+    return {**character, "corporate_call_instructions": meta.get("corporate_call_instructions", "")}
 
 
-def forward_audio(browser, upstream):
+def claim_retry(call_id):
+    from .routes import _resolve_elevenlabs_agent_id
+
+    character = claim_browser_call(call_id, "elevenlabs")
+    return _resolve_elevenlabs_agent_id(character) if character else None
+
+
+def forward_audio(browser, upstream, *, to_provider=None, to_browser=None):
     stopped = Event()
     close_code = 1011
 
@@ -68,10 +74,13 @@ def forward_audio(browser, upstream):
                         close_code = code
                     break
                 if opcode == ABNF.OPCODE_TEXT:
-                    browser.send(data.decode("utf-8"))
-                elif opcode == ABNF.OPCODE_BINARY:
+                    message = data.decode("utf-8")
+                    message = to_browser(message) if to_browser else message
+                    if message is not None:
+                        browser.send(message)
+                elif opcode == ABNF.OPCODE_BINARY and not to_browser:
                     browser.send(bytes(data))
-        except (ConnectionClosed, WebSocketException, OSError, UnicodeError):
+        except (ConnectionClosed, WebSocketException, OSError, EOFError, ValueError):
             pass
         finally:
             stopped.set()
@@ -86,10 +95,12 @@ def forward_audio(browser, upstream):
                     close_code = 1009
                     break
                 if isinstance(message, str):
-                    upstream.send(message)
-                else:
+                    message = to_provider(message) if to_provider else message
+                    if message is not None:
+                        upstream.send(message)
+                elif not to_provider:
                     upstream.send_binary(message)
-    except (ConnectionClosed, OSError, WebSocketException):
+    except (ConnectionClosed, OSError, EOFError, WebSocketException, ValueError):
         pass
     finally:
         stopped.set()

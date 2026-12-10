@@ -8,6 +8,11 @@ from .realtime import SocketBridge
 
 
 def register_ws_routes() -> None:
+    @sock.route("/ws/yandex/<int:call_id>")
+    def yandex_call(ws, call_id: int):
+        from .yandex_realtime import serve
+        serve(ws, call_id)
+
     @sock.route("/ws/elevenlabs/<int:call_id>")
     def elevenlabs_relay(ws, call_id: int):
         from .elevenlabs_relay import serve
@@ -31,4 +36,7 @@ def register_ws_routes() -> None:
                 return
             corporate_call_id = call.id
         bridge = SocketBridge(ws, slug, corporate_call_id=corporate_call_id)
+        if bridge.provider == "yandex":
+            ws.close(reason=1008)
+            return
         bridge.serve()

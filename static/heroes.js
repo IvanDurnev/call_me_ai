@@ -165,9 +165,13 @@ function renderPlanList() {
 }
 
 function renderVoiceOptions(hero) {
-  const isElevenLabs = heroProvider(hero) === "elevenlabs";
-  const currentVoice = isElevenLabs ? (hero.elevenlabs_voice_id || "") : (hero.voice || "");
-  const providerVoices = initialState.voice_options?.[isElevenLabs ? "elevenlabs" : "openai"] || [];
+  const provider = heroProvider(hero);
+  const currentVoice = {
+    elevenlabs: hero.elevenlabs_voice_id,
+    openai: hero.voice,
+    yandex: hero.yandex_voice,
+  }[provider];
+  const providerVoices = initialState.voice_options?.[provider] || [];
   const options = [...providerVoices];
   if (currentVoice && !options.some((option) => option.value === currentVoice)) {
     options.unshift({
@@ -180,6 +184,15 @@ function renderVoiceOptions(hero) {
       ${escapeHtml(option.label)}${option.recommended ? " ★" : ""}
     </option>
   `).join("");
+}
+
+function renderYandexRoles(voice, selected) {
+  const roles = initialState.voice_options?.yandex?.find((option) => option.value === voice)?.roles || [];
+  const labels = {casual: "Разговорный", neutral: "Нейтральный", formal: "Формальный",
+    support: "Поддержка", sales: "Продажи", narrator: "Рассказчик"};
+  return '<option value="">По умолчанию</option>' + roles.map((role) =>
+    `<option value="${escapeHtml(role)}" ${role === selected ? "selected" : ""}>${escapeHtml(labels[role] || role)}</option>`
+  ).join("");
 }
 
 function renderModelOptions(hero) {
@@ -292,6 +305,8 @@ function buildHeroSavePayload(form, hero) {
     system_prompt: formData.get("system_prompt"),
     instructions_override: formData.get("instructions_override"),
     voice: hero.voice || "",
+    yandex_voice: formData.get("yandex_voice") || hero.yandex_voice || "denis",
+    yandex_role: formData.get("yandex_role") ?? hero.yandex_role ?? "",
     elevenlabs_voice_id: hero.elevenlabs_voice_id || "",
     elevenlabs_first_message: hero.elevenlabs_first_message || "",
     elevenlabs_agent_id: hero.elevenlabs_agent_id || "",
@@ -341,6 +356,8 @@ function renderEditor() {
   const diagnostics = selectedHeroDiagnostics();
   const provider = heroProvider(hero);
   const isElevenLabs = provider === "elevenlabs";
+  const isYandex = provider === "yandex";
+  const providerName = isYandex ? "Яндекс" : isElevenLabs ? "ElevenLabs" : "OpenAI";
   if (!hero) {
     heroEditor.innerHTML = '<div class="hero-editor-empty">Герои не найдены.</div>';
     return;
@@ -382,6 +399,7 @@ function renderEditor() {
             <select name="provider" id="hero-provider-select">
               <option value="openai" ${provider === "openai" ? "selected" : ""}>OpenAI</option>
               <option value="elevenlabs" ${provider === "elevenlabs" ? "selected" : ""}>ElevenLabs</option>
+              <option value="yandex" ${isYandex ? "selected" : ""}>Яндекс AI Studio</option>
             </select>
           </label>
         </div>
@@ -390,8 +408,8 @@ function renderEditor() {
           <textarea name="description" rows="4" placeholder="Кто это, как он разговаривает, в чём его характер.">${escapeHtml(hero.description || "")}</textarea>
         </label>
         <label class="hero-field">
-          <span>${isElevenLabs ? "Голос (ElevenLabs)" : "Голос (OpenAI)"}</span>
-          <select name="${isElevenLabs ? "elevenlabs_voice_id" : "voice"}" id="hero-voice-select">${renderVoiceOptions(hero)}</select>
+          <span>Голос (${providerName})</span>
+          <select name="${isYandex ? "yandex_voice" : isElevenLabs ? "elevenlabs_voice_id" : "voice"}" id="hero-voice-select">${renderVoiceOptions(hero)}</select>
         </label>
         ${isElevenLabs ? `
           <div class="hero-field">
@@ -402,10 +420,16 @@ function renderEditor() {
             </div>
           </div>
         ` : ""}
-        <div class="hero-voice-preview">
+        ${isYandex ? `
+        <label class="hero-field">
+          <span>Амплуа</span>
+          <select name="yandex_role">${renderYandexRoles(hero.yandex_voice || "denis", hero.yandex_role)}</select>
+        </label>
+        <a href="https://aistudio.yandex.ru/ru/docs/speechkit/tts/voices#livetts" target="_blank" rel="noopener">Каталог голосов Яндекса</a>
+        ` : `<div class="hero-voice-preview">
           <button class="call-btn call-btn-secondary" type="button" id="voice-preview-btn">Прослушать голос</button>
           <audio id="voice-preview-audio" controls preload="metadata"></audio>
-        </div>
+        </div>`}
         <label class="hero-field hero-field-inline">
           <input name="is_active" type="checkbox" ${hero.is_active ? "checked" : ""}>
           <span>Герой активен и показывается в /start</span>
@@ -494,9 +518,9 @@ function renderEditor() {
         <button class="call-btn call-btn-secondary" id="openai-models-refresh" type="button" ${openaiModelsLoading ? "disabled" : ""}>Обновить список моделей</button>
       </div>
 
-      <div class="hero-section">
+      ${isYandex ? "" : `<div class="hero-section">
         <div class="hero-section-head">
-          <h3>${isElevenLabs ? "ElevenLabs" : "OpenAI"}</h3>
+          <h3>${providerName}</h3>
           <p>${isElevenLabs
             ? "Только настройки ElevenLabs: агент, первая фраза, скорость и распознавание."
             : "Только настройки OpenAI realtime: модель, транскрибация, шумодав и лимиты ответа."}</p>
@@ -554,7 +578,7 @@ function renderEditor() {
           </label>
           `}
         </div>
-      </div>
+      </div>`}
 
       ${diagnostics ? `
         <div class="hero-section">
@@ -684,7 +708,7 @@ function renderEditor() {
     }
   });
 
-  previewButton.addEventListener("click", async () => {
+  previewButton?.addEventListener("click", async () => {
     const selectedVoice = voiceSelect.value;
     if (!selectedVoice) {
       setStatus(statusNode, "Сначала выберите голос.", true);
@@ -726,6 +750,10 @@ function renderEditor() {
   });
 
   voiceSelect.addEventListener("change", () => {
+    if (isYandex) {
+      form.elements.yandex_role.innerHTML = renderYandexRoles(voiceSelect.value);
+      return;
+    }
     previewAudio.pause();
     previewAudio.currentTime = 0;
     if (previewAudioUrl) {
@@ -1133,6 +1161,7 @@ createForm?.addEventListener("submit", async (event) => {
   };
   const voice = formData.get("create_voice");
   if (payload.provider === "elevenlabs") payload.elevenlabs_voice_id = voice;
+  else if (payload.provider === "yandex") payload.yandex_voice = voice;
   else payload.voice = voice;
 
   const submitButton = createForm.querySelector('button[type="submit"]');

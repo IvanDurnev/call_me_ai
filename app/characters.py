@@ -392,8 +392,17 @@ def normalize_realtime_settings(settings: dict[str, Any] | None) -> dict[str, An
     if normalized_turn_eagerness:
         normalized["elevenlabs_turn_eagerness"] = normalized_turn_eagerness
 
+    from .yandex_voices import VOICES
+
+    voice = str(payload.get("yandex_voice") or "")
+    if voice in VOICES:
+        normalized["yandex_voice"] = voice
+    role = str(payload.get("yandex_role") or "")
+    if any(role in roles for _, roles in VOICES.values()):
+        normalized["yandex_role"] = role
+
     provider = str(payload.get("provider") or "").strip().lower()
-    if provider in {"openai", "elevenlabs"}:
+    if provider in {"openai", "elevenlabs", "yandex"}:
         normalized["provider"] = provider
 
     return normalized

@@ -67,7 +67,7 @@ let silenceStartedAt = 0;
 let interruptLoggedAt = 0;
 let callStartedAt = null;
 let callTimerInterval = null;
-let providerInputSampleRate = realtimeProvider === "elevenlabs" ? 16000 : 24000;
+let providerInputSampleRate = realtimeProvider !== "openai" ? 16000 : 24000;
 let providerOutputSampleRate = realtimeProvider === "elevenlabs" ? 16000 : 24000;
 let callSessionId = null;
 let providerConversationId = null;
@@ -404,7 +404,7 @@ function switchWebCharacter(nextSlug) {
   characterDescription = nextCharacter.description || "";
   realtimeProvider = nextCharacter.realtime_provider || "openai";
   websocketUrl = nextCharacter.websocket_url || "";
-  providerInputSampleRate = realtimeProvider === "elevenlabs" ? 16000 : 24000;
+  providerInputSampleRate = realtimeProvider !== "openai" ? 16000 : 24000;
   providerOutputSampleRate = realtimeProvider === "elevenlabs" ? 16000 : 24000;
   localConversationLog = [];
   renderWebChatIntro();
@@ -970,7 +970,7 @@ async function playNextChunk() {
     }
     if (!playbackQueue.length) {
       playbackCursorTime = 0;
-      if (realtimeProvider === "elevenlabs") {
+      if (realtimeProvider !== "openai") {
         assistantResponseActive = false;
       }
     }
@@ -1068,7 +1068,7 @@ function downsampleBuffer(float32Array, inputSampleRate, outputSampleRate) {
 }
 
 function beginVoiceTurn() {
-  if (realtimeProvider === "elevenlabs") {
+  if (realtimeProvider !== "openai") {
     return;
   }
   turnPrimed = false;
@@ -1286,6 +1286,7 @@ async function ensureAudioPipeline() {
     if (!micEnabled || socket?.readyState !== WebSocket.OPEN || (realtimeProvider === "elevenlabs" && callQueued)) {
       return;
     }
+    if (realtimeProvider === "yandex" && !callActive) return;
 
     const input = event.inputBuffer.getChannelData(0);
     let energy = 0;
@@ -1321,7 +1322,7 @@ async function ensureAudioPipeline() {
     const downsampled = downsampleBuffer(input, audioContext.sampleRate, providerInputSampleRate);
     const pcm16 = floatTo16BitPCM(downsampled);
 
-    if (realtimeProvider === "elevenlabs") {
+    if (realtimeProvider !== "openai") {
       socket.send(JSON.stringify({
         user_audio_chunk: base64FromArrayBuffer(pcm16),
       }));
@@ -1380,7 +1381,7 @@ async function enableMicrophone() {
 }
 
 function finishVoiceTurn() {
-  if (realtimeProvider === "elevenlabs") {
+  if (realtimeProvider !== "openai") {
     return;
   }
 
@@ -1421,6 +1422,7 @@ function disableMicrophone() {
 
 async function startCallSession() {
   finishingCallSession = false;
+  callSessionId = null;
   providerConversationId = null;
   localConversationLog = [];
   const response = await fetch("/api/call-sessions/start", {
@@ -1432,6 +1434,7 @@ async function startCallSession() {
       corporate_page_id: Number(body.dataset.corporatePageId) || null,
       queue_aware: true,
       relay_fallback: true,
+      yandex_streaming: true,
       app_user_id: appUserId,
       telegram_user_id: tg?.initDataUnsafe?.user?.id ?? null,
       telegram_username: tg?.initDataUnsafe?.user?.username ?? null,
@@ -1446,7 +1449,7 @@ async function startCallSession() {
 }
 
 async function finishCallSession(reason = "client") {
-  if (!callSessionId || finishingCallSession || realtimeProvider !== "elevenlabs") {
+  if (!callSessionId || finishingCallSession || realtimeProvider === "openai") {
     return;
   }
   finishingCallSession = true;
@@ -1494,7 +1497,7 @@ function attachCommonSocketHandlers(connection = socket, onClose) {
     syncCallControls();
     logLine(timedOut ? "Все линии заняты. Попробуйте позвонить позже." : manuallyClosed ? "Звонок завершён." : "Соединение оборвалось.");
     void finishCallSession(timedOut ? "queue_timeout" : manuallyClosed ? "manual" : "disconnect");
-    if (realtimeProvider !== "elevenlabs") {
+    if (realtimeProvider === "openai") {
       void loadWebCallHistory();
       void loadWebAccountSummary();
     }
@@ -1640,7 +1643,7 @@ function connectOpenAi() {
   attachCommonSocketHandlers();
 }
 
-function admitElevenLabsCall() {
+function admitStreamingCall() {
   if (callActive || manuallyClosed || queueTimedOut) return;
   callQueued = false;
   connecting = false;
@@ -1654,9 +1657,10 @@ function admitElevenLabsCall() {
   logLine(`Соединение с ${characterName} установлено.`);
 }
 
-function connectElevenLabs(sessionPayload, throughRelay = false) {
+function connectStreamingCall(sessionPayload, throughRelay = false) {
   providerConversationId = null;
-  const url = throughRelay ? new URL(sessionPayload.relay_path, window.location.href) : null;
+  const path = throughRelay ? sessionPayload.relay_path : sessionPayload.socket_path;
+  const url = path ? new URL(path, window.location.href) : null;
   if (url) url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const connection = new WebSocket(url || sessionPayload.signed_url);
   socket = connection;
@@ -1664,21 +1668,23 @@ function connectElevenLabs(sessionPayload, throughRelay = false) {
     if (connection !== socket || throughRelay || !sessionPayload.relay_path ||
         manuallyClosed || callActive || callQueued || queueTimedOut) return false;
     setConnectionState("Продолжаем дозваниваться..", false);
-    connectElevenLabs(sessionPayload, true);
+    connectStreamingCall(sessionPayload, true);
     if (connection.readyState < WebSocket.CLOSING) connection.close();
     return true;
   };
-  const deadline = sessionPayload.relay_path ? setTimeout(() => {
+  const deadline = (sessionPayload.relay_path || sessionPayload.socket_path) ? setTimeout(() => {
     if (connection !== socket || callActive || callQueued || queueTimedOut || manuallyClosed) return;
     if (!retry()) connection.close();
-  }, throughRelay ? 15000 : 5000) : null;
+  }, path ? 15000 : 5000) : null;
 
   connection.addEventListener("open", () => {
     if (connection !== socket || manuallyClosed) return;
     stopRingbackTone();
     if (!throughRelay) setConnectionState("Подключаем к разговору…", false);
     syncCallControls();
-    connection.send(JSON.stringify(sessionPayload.conversation_initiation_client_data));
+    if (sessionPayload.conversation_initiation_client_data) {
+      connection.send(JSON.stringify(sessionPayload.conversation_initiation_client_data));
+    }
   });
 
   connection.addEventListener("message", async (event) => {
@@ -1710,7 +1716,7 @@ function connectElevenLabs(sessionPayload, throughRelay = false) {
     }
 
     if (payload.type === "conversation_initiation_metadata") {
-      clearTimeout(deadline);
+      if (!sessionPayload.socket_path) clearTimeout(deadline);
       return;
     }
 
@@ -1723,7 +1729,7 @@ function connectElevenLabs(sessionPayload, throughRelay = false) {
         logLine("Вы в очереди. Соединим автоматически, когда освободится линия. Время ожидания не расходует минуты.");
         syncCallControls();
       } else if (status === "admitted") {
-        admitElevenLabsCall();
+        admitStreamingCall();
       } else if (status === "timed_out") {
         queueTimedOut = true;
         setConnectionState("Время ожидания истекло. Попробуйте позвонить позже.", false);
@@ -1735,7 +1741,7 @@ function connectElevenLabs(sessionPayload, throughRelay = false) {
     // Queue hold audio arrives after the waiting event and must not start the timer.
     if (!callQueued && ["audio", "user_transcript", "agent_response", "agent_response_correction"].includes(payload.type)) {
       clearTimeout(deadline);
-      admitElevenLabsCall();
+      admitStreamingCall();
     }
 
     if (payload.type === "audio" && payload.audio_event?.audio_base_64) {
@@ -1816,9 +1822,9 @@ async function connect() {
   syncCallControls();
   await startRingbackTone();
 
-  if (realtimeProvider === "elevenlabs") {
+  if (realtimeProvider !== "openai") {
     const sessionPayload = await startCallSession();
-    connectElevenLabs(sessionPayload);
+    connectStreamingCall(sessionPayload);
     return;
   }
 

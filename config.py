@@ -62,6 +62,8 @@ class Config:
     OPENAI_REALTIME_URL = f"wss://api.openai.com/v1/realtime?model={OPENAI_REALTIME_MODEL}"
     OPENAI_VOICE_CONSENT_LANGUAGE = os.getenv("OPENAI_VOICE_CONSENT_LANGUAGE", "ru-RU")
     REALTIME_API_PROVIDER = os.getenv("REALTIME_API_PROVIDER", "openai").strip().lower() or "openai"
+    YANDEX_API_KEY = os.getenv("YANDEX_API_KEY", "").strip()
+    YANDEX_FOLDER_ID = os.getenv("YANDEX_FOLDER_ID", "").strip()
     ELEVEN_LABS_API_KEY = os.getenv("ELEVEN_LABS_API_KEY", os.getenv("ELEVENLABS_API_KEY", "")).strip()
     ELEVENLABS_API_KEY = ELEVEN_LABS_API_KEY
     ELEVENLABS_AGENT_ID = os.getenv("ELEVENLABS_AGENT_ID", "").strip()
