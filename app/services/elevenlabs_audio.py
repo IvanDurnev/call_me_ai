@@ -261,8 +261,8 @@ def _request(
     timeout_seconds: float,
     **kwargs: Any,
 ) -> httpx.Response:
-    client = _client(api_key=api_key, timeout_seconds=timeout_seconds)
-    response = client.request(method, f"{ELEVENLABS_API_BASE_URL}{path}", **kwargs)
+    with _client(api_key=api_key, timeout_seconds=timeout_seconds) as client:
+        response = client.request(method, f"{ELEVENLABS_API_BASE_URL}{path}", **kwargs)
     _raise_for_status(response)
     return response
 

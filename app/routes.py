@@ -3256,7 +3256,8 @@ def preview_voice_api() -> Response:
 
 @main_bp.post("/api/call-sessions/start")
 def start_call_session_api():
-    app_user = _current_app_user() or _current_mobile_user()
+    browser_user = _current_app_user()
+    app_user = browser_user or _current_mobile_user()
     if not app_user:
         return jsonify({"ok": False, "error": "Authentication required."}), 401
     payload = request.get_json(silent=True) or {}
@@ -3332,6 +3333,10 @@ def start_call_session_api():
             agent_id=agent_id,
             api_key=current_app.config["ELEVEN_LABS_API_KEY"],
         )
+        if browser_user and payload.get("relay_fallback") is True:
+            call_session.meta_json = {**call_session.meta_json, "relay_allowed": True}
+            db.session.commit()
+            response_payload["relay_path"] = urlsplit(url_for("elevenlabs_relay", call_id=call_session.id)).path
         response_payload["conversation_initiation_client_data"] = {
             "type": "conversation_initiation_client_data",
             "conversation_config_override": {},

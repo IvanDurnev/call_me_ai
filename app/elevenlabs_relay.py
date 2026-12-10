@@ -1,0 +1,142 @@
+"""One server-side retry for an authenticated ElevenLabs call."""
+
+from contextlib import suppress
+from datetime import datetime, timedelta
+from socket import SHUT_RDWR
+from threading import BoundedSemaphore, Event, Thread
+from urllib.parse import urlsplit
+
+from flask import current_app, request, session
+from simple_websocket import ConnectionClosed
+from websocket import ABNF, WebSocketException, create_connection
+
+from .extensions import db
+from .models import CallSession
+from .services.elevenlabs_audio import get_signed_url
+
+
+# Leave capacity for ordinary HTTP requests and direct calls.
+relay_slots = BoundedSemaphore(32)
+
+
+def claim_retry(call_id):
+    from .characters import get_character
+    from .corporate import corporate_access
+    from .routes import _current_app_user, _hero_provider, _resolve_elevenlabs_agent_id
+
+    origin = urlsplit(request.headers.get("Origin", ""))
+    if origin.scheme not in {"https", "http"} or origin.netloc != request.host:
+        return None
+    if not session.get("app_user_id"):
+        return None
+    user = _current_app_user()
+    if not user:
+        return None
+    call = CallSession.query.filter_by(id=call_id, app_user_id=user.id).with_for_update().first()
+    if not call or call.status != "active" or call.ended_at:
+        return None
+    meta = call.meta_json or {}
+    if (meta.get("provider") != "elevenlabs" or not meta.get("relay_allowed")
+            or meta.get("connected_at") or meta.get("relay_used")
+            or call.started_at < datetime.utcnow() - timedelta(minutes=2)):
+        return None
+    character = get_character(call.character_slug, include_inactive=False)
+    if not character or _hero_provider(character) != "elevenlabs":
+        return None
+    if call.corporate_page_id and not corporate_access(user, call.corporate_page_id, call.character_slug):
+        return None
+    agent_id = _resolve_elevenlabs_agent_id(character)
+    if not agent_id:
+        return None
+    call.meta_json = {**meta, "relay_used": True}
+    db.session.commit()
+    return agent_id
+
+
+def forward_audio(browser, upstream):
+    stopped = Event()
+    close_code = 1011
+
+    def send_to_browser():
+        nonlocal close_code
+        try:
+            while not stopped.is_set():
+                opcode, data = upstream.recv_data()
+                if opcode == ABNF.OPCODE_CLOSE:
+                    code = int.from_bytes(data[:2], "big")
+                    if code in {1000, 1001, 1008, 1011, 1012, 1013} or 3000 <= code <= 4999:
+                        close_code = code
+                    break
+                if opcode == ABNF.OPCODE_TEXT:
+                    browser.send(data.decode("utf-8"))
+                elif opcode == ABNF.OPCODE_BINARY:
+                    browser.send(bytes(data))
+        except (ConnectionClosed, WebSocketException, OSError, UnicodeError):
+            pass
+        finally:
+            stopped.set()
+
+    reader = Thread(target=send_to_browser, daemon=True)
+    reader.start()
+    try:
+        while not stopped.is_set():
+            message = browser.receive(timeout=0.25)
+            if message is not None and not stopped.is_set():
+                if len(message) > 256 * 1024:
+                    close_code = 1009
+                    break
+                if isinstance(message, str):
+                    upstream.send(message)
+                else:
+                    upstream.send_binary(message)
+    except (ConnectionClosed, OSError, WebSocketException):
+        pass
+    finally:
+        stopped.set()
+        with suppress(OSError):
+            upstream.abort()
+        reader.join(timeout=1)
+        if reader.is_alive():
+            with suppress(OSError):
+                browser.sock.shutdown(SHUT_RDWR)
+        else:
+            with suppress(ConnectionClosed, OSError):
+                browser.close(reason=close_code)
+
+
+def serve(browser, call_id):
+    if not relay_slots.acquire(blocking=False):
+        browser.close(reason=1013)
+        return
+    upstream = None
+    try:
+        try:
+            agent_id = claim_retry(call_id)
+        finally:
+            db.session.remove()
+        if not agent_id:
+            browser.close(reason=1008)
+            return
+        signed_url = get_signed_url(agent_id=agent_id, timeout_seconds=5)
+        target = urlsplit(signed_url)
+        if (target.scheme != "wss" or target.netloc.lower() != "api.elevenlabs.io"
+                or target.path != "/v1/convai/conversation"):
+            raise ValueError("Unexpected ElevenLabs WebSocket URL")
+        upstream = create_connection(signed_url, timeout=5, redirect_limit=0)
+        if upstream.getstatus() != 101:
+            raise ValueError("ElevenLabs did not upgrade the connection")
+        upstream.settimeout(30)
+        forward_audio(browser, upstream)
+    except Exception as error:
+        # Provider errors can contain the signed URL.
+        current_app.logger.warning("ElevenLabs relay failed (%s)", type(error).__name__)
+        with suppress(ConnectionClosed, OSError):
+            browser.close(reason=1011)
+    finally:
+        try:
+            if upstream:
+                upstream.shutdown()
+        finally:
+            with suppress(OSError):
+                browser.sock.shutdown(SHUT_RDWR)
+            relay_slots.release()

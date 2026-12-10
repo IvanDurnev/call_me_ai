@@ -8,6 +8,11 @@ from .realtime import SocketBridge
 
 
 def register_ws_routes() -> None:
+    @sock.route("/ws/elevenlabs/<int:call_id>")
+    def elevenlabs_relay(ws, call_id: int):
+        from .elevenlabs_relay import serve
+        serve(ws, call_id)
+
     @sock.route("/ws/games/tag/<code>")
     def tag_socket(ws, code: str):
         from .tag_socket import serve

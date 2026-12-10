@@ -1431,6 +1431,7 @@ async function startCallSession() {
       started_from: startedFrom,
       corporate_page_id: Number(body.dataset.corporatePageId) || null,
       queue_aware: true,
+      relay_fallback: true,
       app_user_id: appUserId,
       telegram_user_id: tg?.initDataUnsafe?.user?.id ?? null,
       telegram_username: tg?.initDataUnsafe?.user?.username ?? null,
@@ -1468,8 +1469,9 @@ async function finishCallSession(reason = "client") {
   }
 }
 
-function attachCommonSocketHandlers() {
-  socket.addEventListener("close", (event) => {
+function attachCommonSocketHandlers(connection = socket, onClose) {
+  connection.addEventListener("close", (event) => {
+    if (connection !== socket || onClose?.(event)) return;
     const timedOut = queueTimedOut || (realtimeProvider === "elevenlabs" && event.code === 4300);
     connecting = false;
     callQueued = false;
@@ -1652,25 +1654,35 @@ function admitElevenLabsCall() {
   logLine(`Соединение с ${characterName} установлено.`);
 }
 
-function connectElevenLabs(sessionPayload) {
+function connectElevenLabs(sessionPayload, throughRelay = false) {
   providerConversationId = null;
-  socket = new WebSocket(sessionPayload.signed_url);
+  const url = throughRelay ? new URL(sessionPayload.relay_path, window.location.href) : null;
+  if (url) url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const connection = new WebSocket(url || sessionPayload.signed_url);
+  socket = connection;
+  const retry = () => {
+    if (connection !== socket || throughRelay || !sessionPayload.relay_path ||
+        manuallyClosed || callActive || callQueued || queueTimedOut) return false;
+    setConnectionState("Продолжаем дозваниваться..", false);
+    connectElevenLabs(sessionPayload, true);
+    if (connection.readyState < WebSocket.CLOSING) connection.close();
+    return true;
+  };
+  const deadline = sessionPayload.relay_path ? setTimeout(() => {
+    if (connection !== socket || callActive || callQueued || queueTimedOut || manuallyClosed) return;
+    if (!retry()) connection.close();
+  }, throughRelay ? 15000 : 5000) : null;
 
-  socket.addEventListener("open", () => {
+  connection.addEventListener("open", () => {
+    if (connection !== socket || manuallyClosed) return;
     stopRingbackTone();
-    setConnectionState("Подключаем к разговору…", false);
+    if (!throughRelay) setConnectionState("Подключаем к разговору…", false);
     syncCallControls();
-    const initPayload = JSON.stringify(sessionPayload.conversation_initiation_client_data);
-    console.log("[ElevenLabs] sending init:", initPayload);
-    socket.send(initPayload);
+    connection.send(JSON.stringify(sessionPayload.conversation_initiation_client_data));
   });
 
-  socket.addEventListener("close", (event) => {
-    console.warn("[ElevenLabs] WebSocket closed", event.code, event.reason);
-  });
-
-  socket.addEventListener("message", async (event) => {
-    console.log("[ElevenLabs] message:", event.data.slice(0, 300));
+  connection.addEventListener("message", async (event) => {
+    if (connection !== socket || manuallyClosed) return;
     let payload;
     try {
       payload = JSON.parse(event.data);
@@ -1690,7 +1702,7 @@ function connectElevenLabs(sessionPayload) {
     }
 
     if (payload.type === "ping") {
-      socket.send(JSON.stringify({
+      connection.send(JSON.stringify({
         type: "pong",
         event_id: payload.ping_event?.event_id,
       }));
@@ -1698,10 +1710,12 @@ function connectElevenLabs(sessionPayload) {
     }
 
     if (payload.type === "conversation_initiation_metadata") {
+      clearTimeout(deadline);
       return;
     }
 
     if (payload.type === "queue_status") {
+      clearTimeout(deadline);
       const status = payload.queue_status_event?.status;
       if (status === "waiting" && !callActive) {
         callQueued = true;
@@ -1720,6 +1734,7 @@ function connectElevenLabs(sessionPayload) {
     // Immediate connections have no queue_status; wait for actual conversation activity.
     // Queue hold audio arrives after the waiting event and must not start the timer.
     if (!callQueued && ["audio", "user_transcript", "agent_response", "agent_response_correction"].includes(payload.type)) {
+      clearTimeout(deadline);
       admitElevenLabsCall();
     }
 
@@ -1785,7 +1800,10 @@ function connectElevenLabs(sessionPayload) {
     }
   });
 
-  attachCommonSocketHandlers();
+  attachCommonSocketHandlers(connection, (event) => {
+    clearTimeout(deadline);
+    return event.code !== 4300 && retry();
+  });
 }
 
 async function connect() {

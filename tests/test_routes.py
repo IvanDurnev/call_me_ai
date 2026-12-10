@@ -956,6 +956,32 @@ class CallSessionRoutesTests(unittest.TestCase):
             self.assertIsNotNone(session)
             self.assertEqual(session.status, "active")
 
+    def test_relay_requires_same_origin_owner_and_can_be_claimed_once(self) -> None:
+        from app.elevenlabs_relay import claim_retry
+        # Unit fixtures register only the HTTP blueprint. Give it the same URL
+        # endpoint as the WebSocket server without performing a network handshake.
+        self.app.add_url_rule("/ws/elevenlabs/<int:call_id>", "elevenlabs_relay")
+        with patch("app.routes.get_signed_url", return_value="wss://signed.example/socket"):
+            response = self.client.post("/api/call-sessions/start", json={
+                "character_slug": "domovenok-kuzya", "relay_fallback": True,
+            })
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        call_id = payload["call_session_id"]
+        self.assertEqual(payload["relay_path"], f"/ws/elevenlabs/{call_id}")
+        for origin, user_id, expected in [
+            ("https://other.test", self.user_id, None),
+            ("https://example.test", None, None),
+            ("https://example.test", self.user_id, "agent-default"),
+            ("https://example.test", self.user_id, None),
+        ]:
+            with self.app.test_request_context(base_url="https://example.test", headers={"Origin": origin}):
+                from flask import session
+
+                if user_id:
+                    session[APP_USER_SESSION_KEY] = user_id
+                self.assertEqual(claim_retry(call_id), expected)
+
     def test_start_call_session_uses_hero_provider_override(self) -> None:
         self.app.config["REALTIME_API_PROVIDER"] = "openai"
         with self.app.app_context():
