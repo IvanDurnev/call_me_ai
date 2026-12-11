@@ -51,8 +51,8 @@
         <p class="max-start-notice">В MAX пока нет доступных персонажей.</p>
       {% endif %}
     </main>
+    <script src="https://st.max.ru/js/max-web-app.js"></script>
     {% if blocked == 'login' %}
-      <script src="https://st.max.ru/js/max-web-app.js"></script>
       <script src="{{ url_for('static', filename='max-auth.js', v='max-start-1') }}"></script>
     {% endif %}
   </body>

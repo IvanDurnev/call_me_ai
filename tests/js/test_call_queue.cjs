@@ -88,7 +88,7 @@ test('MAX refreshes the indicator without replacing a newer call status', async 
   const context = {
     AbortSignal, document: {hidden: false}, maxCallAvailabilityUrl: '/availability',
     MAX_BUSY_MESSAGE: 'Линия сейчас занята', callActive: false, connecting: false,
-    requestingMicrophone: false, checkingCallAvailability: false, connectionStateVersion: 0,
+    requestingMicrophone: false, maxMicIssue: null, checkingCallAvailability: false, connectionStateVersion: 0,
     setConnectionState(text, live = false) { statuses.push([text, live]); context.connectionStateVersion++; },
     fetch() { return new Promise((resolve) => { resolveResponse = resolve; }); },
   };

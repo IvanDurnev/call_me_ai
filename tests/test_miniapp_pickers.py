@@ -153,6 +153,11 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
         html = self.client.get("/max/miniapp/max-visible").text
         self.assertIn(f'data-call-availability-url="{path}"', html)
         self.assertLess(html.index("Описание персонажа</p>"), html.index('id="connection-state"'))
+        self.assertIn('id="max-mic-settings"', html)
+        sdk_url = "https://st.max.ru/js/max-web-app.js"
+        self.assertLess(html.index(sdk_url), html.index("/static/call.js"))
+        self.assertIn(sdk_url, self.client.get("/max/miniapp").text)
+        self.assertNotIn(sdk_url, self.client.get("/miniapp/max-visible").text)
         self.assertEqual(self.client.get(path).headers["Cache-Control"], "no-store")
         self.assertEqual(self.client.get(path).json, {"state": "ready"})
         self.assertEqual(self.client.get("/api/max/miniapp/max-hidden/availability").status_code, 404)

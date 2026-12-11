@@ -5,8 +5,10 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync('static/call.js', 'utf8');
 
-function audioContext({isMaxMiniapp = true, autoGainControl, mobileTouch = true} = {}) {
+function audioContext({isMaxMiniapp = true, autoGainControl, mobileTouch = true, maxPlatform = 'android',
+    maxMicrophonePermissions = null} = {}) {
   const connections = [];
+  const mediaRequests = [];
   const createNode = (name) => ({
     name,
     gain: {value: 1},
@@ -16,11 +18,16 @@ function audioContext({isMaxMiniapp = true, autoGainControl, mobileTouch = true}
   const context = {
     body: {dataset: {audioMode: isMaxMiniapp ? 'default' : 'loudspeaker'}},
     isMaxMiniapp,
+    maxPlatform, maxMicrophonePermissions, maxMicInitialization: null, refreshMaxMicPermissions: false,
+    DOMException,
     navigator: {
       userAgent: 'Desktop user agent',
       maxTouchPoints: mobileTouch ? 5 : 0,
       mediaDevices: {
-        getUserMedia: async () => microphone,
+        getUserMedia: async (constraints) => {
+          mediaRequests.push(constraints);
+          return microphone;
+        },
         getSupportedConstraints: () => ({echoCancellation: true, noiseSuppression: true, autoGainControl: true}),
       },
     },
@@ -37,11 +44,11 @@ function audioContext({isMaxMiniapp = true, autoGainControl, mobileTouch = true}
   vm.runInContext(source.slice(source.indexOf('const AUDIO_MODE'), source.indexOf('const TARGET_PLAYBACK_RMS')), context);
   for (const [start, end] of [
     ['function buildMicrophoneConstraints(', 'function ensureAssistantOutputChain('],
-    ['async function ensureAudioPipeline(', 'async function enableMicrophone('],
+    ['function initializeMaxMicrophonePermissions(', 'async function enableMicrophone('],
   ]) {
     vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
   }
-  return {context, connections};
+  return {context, connections, mediaRequests};
 }
 
 test('MAX requests voice processing and uses mobile playback on touch devices with a desktop user agent', () => {
@@ -64,4 +71,52 @@ test('MAX boosts the microphone before voice detection only when native gain con
   const browser = audioContext({isMaxMiniapp: false, autoGainControl: false});
   await browser.context.ensureAudioPipeline();
   assert.deepEqual(browser.connections[0], ['microphone', 'processor', 1]);
+});
+
+test('MAX Android requests only microphone permission through the bridge before starting audio capture', async () => {
+  const bridge = {
+    isInited: false,
+    async init() { this.isInited = true; },
+    async requestAccess(permissions) {
+      assert.equal(this.isInited, true);
+      assert.deepEqual(Array.from(permissions), ['mic']);
+      assert.equal(mediaRequests.length, 0);
+      return {mic: {appAccessGranted: true, systemAccessGranted: true}};
+    },
+  };
+  const {context, mediaRequests} = audioContext({maxMicrophonePermissions: bridge});
+  await context.ensureAudioPipeline();
+  assert.equal(mediaRequests.length, 1);
+});
+
+test('MAX distinguishes the mini-app and Android settings when either level denies permission', async () => {
+  for (const [mode, settings] of [['app', 'openMaxSettings'], ['system', 'openSystemSettings']]) {
+    for (const rejected of [true, false]) {
+      const bridge = {
+        isInited: true,
+        async requestAccess() {
+          if (rejected) throw {error: {code: `client.permissions_request_access.mic_${mode}_permission_denied`}};
+          return {mic: {appAccessGranted: mode !== 'app', systemAccessGranted: mode !== 'system'}};
+        },
+      };
+      const {context, mediaRequests} = audioContext({maxMicrophonePermissions: bridge});
+      await assert.rejects(context.ensureAudioPipeline(), (error) => {
+        assert.equal(context.describeMaxMicrophoneIssue(error).settings, settings);
+        return true;
+      });
+      assert.equal(mediaRequests.length, 0);
+    }
+  }
+});
+
+test('MAX Web lets the browser ask for its own permission after MAX grants access', async () => {
+  const {context, mediaRequests} = audioContext({
+    maxPlatform: 'web',
+    maxMicrophonePermissions: {
+      isInited: true,
+      async requestAccess() { return {mic: {appAccessGranted: true, systemAccessGranted: false}}; },
+    },
+  });
+  await context.ensureAudioPipeline();
+  assert.equal(mediaRequests.length, 1);
 });

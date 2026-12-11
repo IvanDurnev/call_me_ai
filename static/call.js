@@ -7,6 +7,11 @@ let characterDescription = body.dataset.characterDescription || "";
 const startedFrom = body.dataset.startedFrom || "web";
 const isMaxMiniapp = startedFrom === "max-miniapp";
 const maxCallAvailabilityUrl = body.dataset.callAvailabilityUrl;
+const maxPlatform = window.WebApp?.platform;
+const maxMicrophonePermissions = isMaxMiniapp && (
+  maxPlatform === "android" || maxPlatform === "web" ||
+  (!maxPlatform && /Android/i.test(navigator.userAgent) && typeof window.WebViewHandler?.postEvent === "function")
+) ? window.WebApp?.PermissionsManager : null;
 const MAX_BUSY_MESSAGE = "Линия сейчас занята";
 const appUserId = Number(body.dataset.appUserId || 0) || null;
 let callAccessAvailable = body.dataset.callAccessAvailable === "true";
@@ -14,6 +19,7 @@ let callAccessAvailable = body.dataset.callAccessAvailable === "true";
 const logNode = document.getElementById("call-log");
 const callWaveNode = document.getElementById("call-wave");
 const micButton = document.getElementById("mic-btn");
+const maxMicSettingsButton = document.getElementById("max-mic-settings");
 const connectionState = document.getElementById("connection-state");
 const statusDot = document.getElementById("status-dot");
 const callTimerNode = document.getElementById("call-timer");
@@ -54,6 +60,9 @@ let manuallyClosed = false;
 let callActive = false;
 let connecting = false;
 let requestingMicrophone = false;
+let maxMicInitialization;
+let refreshMaxMicPermissions = false;
+let maxMicIssue;
 let checkingCallAvailability = false;
 let connectionStateVersion = 0;
 let callQueued = false;
@@ -778,7 +787,7 @@ function setConnectionState(text, live = false) {
 }
 
 async function refreshMaxCallAvailability() {
-  if (document.hidden || callActive || connecting || requestingMicrophone || checkingCallAvailability) return;
+  if (document.hidden || callActive || connecting || requestingMicrophone || maxMicIssue || checkingCallAvailability) return;
   checkingCallAvailability = true;
   const version = connectionStateVersion;
   let state;
@@ -1313,11 +1322,63 @@ function stopRingbackTone() {
   clearRingbackTimeouts();
 }
 
+function initializeMaxMicrophonePermissions() {
+  if (!maxMicrophonePermissions || (maxMicrophonePermissions.isInited && !refreshMaxMicPermissions)) return;
+  maxMicInitialization ??= maxMicrophonePermissions.init()
+    .then(() => { refreshMaxMicPermissions = false; })
+    .finally(() => { maxMicInitialization = null; });
+  return maxMicInitialization;
+}
+
+async function requestMaxMicrophonePermission() {
+  if (!maxMicrophonePermissions) return;
+  try {
+    const initialization = initializeMaxMicrophonePermissions();
+    if (initialization) await initialization;
+  } catch {
+    // Older MAX clients can still grant access through getUserMedia.
+    return;
+  }
+  const permissions = await maxMicrophonePermissions.requestAccess(["mic"], "Чтобы поговорить с персонажем");
+  if (permissions?.mic?.appAccessGranted === false) {
+    throw new DOMException("MAX mini app microphone permission denied.", "MaxAppMicrophoneDenied");
+  }
+  if (maxPlatform !== "web" && permissions?.mic?.systemAccessGranted === false) {
+    throw new DOMException("System microphone permission denied.", "MaxSystemMicrophoneDenied");
+  }
+}
+
+function describeMaxMicrophoneIssue(error) {
+  const code = error?.error?.code ?? "";
+  if (error?.name === "MaxAppMicrophoneDenied" || code.endsWith("app_permission_denied")) {
+    return {
+      message: "Разрешите микрофон для мини-приложения в настройках MAX.",
+      settings: "openMaxSettings",
+      button: "Открыть настройки MAX",
+    };
+  }
+  if (error?.name === "MaxSystemMicrophoneDenied" || code.endsWith("system_permission_denied")) {
+    return {
+      message: "Разрешите приложению MAX доступ к микрофону в настройках устройства.",
+      settings: "openSystemSettings",
+      button: "Открыть системные настройки",
+    };
+  }
+  if (error?.name === "NotFoundError" || code.endsWith("mic_not_supported")) {
+    return {message: "Микрофон не найден. Проверьте, что он доступен на устройстве."};
+  }
+  if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
+    return {message: "Проверьте разрешение на микрофон в настройках MAX и устройства."};
+  }
+  return {message: "Не удалось включить микрофон. Попробуйте ещё раз."};
+}
+
 async function ensureAudioPipeline() {
   if (processorNode) {
     return;
   }
 
+  if (maxMicrophonePermissions) await requestMaxMicrophonePermission();
   mediaStream = await navigator.mediaDevices.getUserMedia(buildMicrophoneConstraints());
   audioContext = audioContext || new AudioContext();
   mediaSource = audioContext.createMediaStreamSource(mediaStream);
@@ -1412,12 +1473,7 @@ async function enableMicrophone() {
     return;
   }
 
-  try {
-    await ensureAudioPipeline();
-  } catch (error) {
-    logLine(`Не удалось получить доступ к микрофону: ${error.message}`);
-    return;
-  }
+  await ensureAudioPipeline();
 
   if (audioContext.state === "suspended") {
     await audioContext.resume();
@@ -1943,21 +1999,29 @@ micButton.addEventListener("click", async () => {
 
   if (requestingMicrophone) return;
   requestingMicrophone = true;
+  maxMicIssue = null;
+  if (maxMicSettingsButton) maxMicSettingsButton.hidden = true;
   setConnectionState("Запрашиваем доступ к микрофону…", false);
   logLine("Нужен доступ к микрофону, чтобы начать звонок.");
 
   try {
     await enableMicrophone();
-  } catch {
-    // Permission errors are already logged in enableMicrophone.
-  } finally {
-    requestingMicrophone = false;
-  }
-
-  if (!micEnabled) {
-    setConnectionState("Микрофон не разрешён", false);
+  } catch (error) {
+    logLine(`Не удалось получить доступ к микрофону: ${error?.message || error?.error?.code || "ошибка доступа"}`);
+    if (isMaxMiniapp) {
+      maxMicIssue = describeMaxMicrophoneIssue(error);
+      setConnectionState(maxMicIssue.message);
+      if (maxMicSettingsButton && typeof maxMicrophonePermissions?.[maxMicIssue.settings] === "function") {
+        maxMicSettingsButton.textContent = maxMicIssue.button;
+        maxMicSettingsButton.hidden = false;
+      }
+    } else {
+      setConnectionState("Микрофон не разрешён", false);
+    }
     syncCallControls();
     return;
+  } finally {
+    requestingMicrophone = false;
   }
 
   setConnectionState("Соединяем…", false);
@@ -1974,7 +2038,25 @@ micButton.addEventListener("click", async () => {
   }
 });
 
+maxMicSettingsButton?.addEventListener("click", async () => {
+  if (!maxMicIssue?.settings) return;
+  const {settings, message} = maxMicIssue;
+  maxMicSettingsButton.disabled = true;
+  refreshMaxMicPermissions = true;
+  try {
+    await maxMicrophonePermissions[settings]();
+    if (maxMicIssue?.settings === settings) {
+      setConnectionState(`${message} Затем снова нажмите «Позвонить».`);
+    }
+  } catch {
+    // The existing status also tells the user where to change the permission manually.
+  } finally {
+    maxMicSettingsButton.disabled = false;
+  }
+});
+
 if (maxCallAvailabilityUrl) {
+  void initializeMaxMicrophonePermissions()?.catch(() => {});
   void refreshMaxCallAvailability();
   window.setInterval(refreshMaxCallAvailability, 10000);
   document.addEventListener("visibilitychange", refreshMaxCallAvailability);

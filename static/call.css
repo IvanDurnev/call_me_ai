@@ -594,6 +594,10 @@ body {
   justify-items: center;
 }
 
+.max-mic-settings[hidden] {
+  display: none;
+}
+
 .call-btn {
   display: inline-flex;
   align-items: center;
