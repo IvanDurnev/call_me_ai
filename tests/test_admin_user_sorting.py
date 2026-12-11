@@ -129,7 +129,7 @@ class AdminUserSortingTests(unittest.TestCase):
         self.assertFalse(any(s.lstrip().upper().startswith(('UPDATE','INSERT','DELETE')) for s in statements))
         call_queries=[s for s in statements if 'FROM call_session' in s]
         self.assertTrue(call_queries)
-        self.assertNotIn('meta_json',call_queries[0])
+        self.assertNotIn('call_session.meta_json AS', call_queries[0])
 
 
 if __name__ == '__main__': unittest.main()

@@ -4,8 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('static/call.js', 'utf8');
 
-function setup(buttonLabel = "", relayPath, socketPath, maxCallAvailabilityUrl) {
-  const calls = {timers: 0, connected: 0, queued: 0, finish: [], statuses: [], buttons: []};
+function setup(buttonLabel = "", relayPath, socketPath, maxCallAvailabilityUrl, budgetSeconds) {
+  const calls = {timers: 0, budgets: [], connected: 0, queued: 0, finish: [], statuses: [], buttons: []};
   const deadlines = new Map();
   class Socket {
     static OPEN = 1;
@@ -24,17 +24,17 @@ function setup(buttonLabel = "", relayPath, socketPath, maxCallAvailabilityUrl) 
     setTimeout(fn, delay) { deadlines.set(delay, fn); return delay; },
     clearTimeout(id) { deadlines.delete(id); },
     providerConversationId: null, socket: null, callActive: false, connecting: true,
-    callQueued: false, queueTimedOut: false, manuallyClosed: false, callSessionId: 7,
+    callQueued: false, queueTimedOut: false, manuallyClosed: false, callEndReason: null, callSessionId: 7,
     callConnectedRequest: null, realtimeProvider: socketPath ? 'yandex' : 'elevenlabs', characterName: 'Дед Мороз',
     playbackQueue: [], assistantResponseActive: false,
     providerOutputSampleRate: 16000,
     stopRingbackTone() {}, stopAssistantPlayback() { context.playbackQueue.length = 0; },
-    startCallTimer() { calls.timers++; }, stopCallTimer() {},
+    startCallTimer(budget) { calls.timers++; calls.budgets.push(budget); }, stopCallTimer() {},
     setConnectionState(text) { calls.statuses.push(text); }, logLine() {},
     updateWaveLiveState() {}, updateWebChatComposerState() {}, isArchivedWebCharacter() { return false; },
     setMicButtonState(text, disabled) { calls.buttons.push({text, disabled}); }, setMicButtonTone() {},
     body: {dataset: {callButtonLabel: buttonLabel}},
-    callAccessAvailable: true, parseSampleRate() { return null; },
+    callPlansLink: null, callAccessAvailable: true, parseSampleRate() { return null; },
     maxCallAvailabilityUrl, MAX_BUSY_MESSAGE: "Линия сейчас занята",
     decodePcm16() { return 'audio'; }, async playNextChunk() {},
     fetch(path) {
@@ -53,11 +53,21 @@ function setup(buttonLabel = "", relayPath, socketPath, maxCallAvailabilityUrl) 
   }
   context.connectStreamingCall({
     signed_url: 'wss://example.invalid', relay_path: relayPath, socket_path: socketPath,
+    call_budget_seconds: budgetSeconds,
     conversation_initiation_client_data: socketPath ? undefined : {},
   });
   return {context, calls, deadlines, socket: context.socket,
     message: (data) => context.socket.emit('message', {data: JSON.stringify(data)})};
 }
+
+test('only an admitted call starts counting down its available balance', async () => {
+  const {calls, message} = setup('', undefined, '/ws/yandex/7', undefined, 60);
+  await message({type: 'queue_status', queue_status_event: {status: 'waiting'}});
+  await message({type: 'audio'});
+  assert.deepEqual(calls.budgets, []);
+  await message({type: 'queue_status', queue_status_event: {status: 'admitted'}});
+  assert.deepEqual(calls.budgets, [60]);
+});
 
 test('a provider capacity rejection shows busy and skips a relay retry', async () => {
   const {context, calls, socket, message} = setup('', '/ws/elevenlabs/7');

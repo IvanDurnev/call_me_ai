@@ -594,7 +594,8 @@ body {
   justify-items: center;
 }
 
-.max-mic-settings[hidden] {
+.max-mic-settings[hidden],
+#call-plans-link[hidden] {
   display: none;
 }
 

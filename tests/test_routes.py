@@ -25,6 +25,7 @@ from app.routes import (
     main_bp,
 )
 from app.services.recurring import process_due_recurring_purchases
+from app.services.call_balance_notices import process_call_balance_notices
 
 
 class RedirectRoutesTests(unittest.TestCase):
@@ -1412,6 +1413,88 @@ class CallSessionRoutesTests(unittest.TestCase):
             db.session.add(call)
             db.session.commit()
             return call.id
+
+    def test_short_calls_share_one_trial_minute_and_notify_both_linked_bots(self) -> None:
+        with self.app.app_context():
+            user = db.session.get(AppUser, self.user_id)
+            user.telegram_user_id, user.max_user_id = 123, 456
+            db.session.commit()
+
+        payload = {"character_slug": "domovenok-kuzya", "queue_aware": True}
+        for expected_budget, duration in [(60, 25), (35, 36)]:
+            with patch("app.routes._sync_elevenlabs_agent_for_character"), patch(
+                "app.routes.get_signed_url", return_value="wss://example.test"
+            ):
+                start = self.client.post("/api/call-sessions/start", json=payload).get_json()
+            self.assertEqual(start["call_budget_seconds"], expected_budget)
+            call_id = start["call_session_id"]
+            with self.app.app_context():
+                call = db.session.get(CallSession, call_id)
+                call.meta_json = {**call.meta_json, "connected_at": (datetime.utcnow() - timedelta(seconds=duration)).isoformat()}
+                db.session.commit()
+            finish = self.client.post(f"/api/call-sessions/{call_id}/finish")
+            self.assertEqual(finish.get_json()["has_call_access"], duration < expected_budget)
+
+        denied = self.client.post("/api/call-sessions/start", json=payload)
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.get_json()["code"], "minutes_exhausted")
+        notice_path = "app.services.call_balance_notices._send_notice"
+        with self.app.app_context(), patch(notice_path, return_value=True) as send:
+            process_call_balance_notices()
+            process_call_balance_notices()
+            self.assertEqual([tuple(call.args) for call in send.call_args_list],
+                             [("telegram", 123, "trial"), ("max", 456, "trial")])
+
+    def test_expired_plan_notifies_only_after_access_ends(self) -> None:
+        now = datetime.utcnow()
+        self.app.config["TRY_CALLS_NUMBER"] = 0
+        with self.app.app_context():
+            user = db.session.get(AppUser, self.user_id)
+            user.max_user_id = 456
+            early_purchase = SubscriptionPurchase(
+                app_user_id=user.id, invoice_id="expired", plan_name="Безлимит", amount=100,
+                status="paid", paid_at=now - timedelta(days=1, minutes=1),
+                provider_payload_json={"pricing_plan": {"kind": "unlimited", "period_days": 1}},
+            )
+            renewal = SubscriptionPurchase(
+                app_user_id=user.id, invoice_id="renewed", plan_name="Безлимит", amount=100,
+                status="paid", paid_at=now - timedelta(seconds=15),
+                provider_payload_json=early_purchase.provider_payload_json,
+            )
+            db.session.add_all([early_purchase, renewal])
+            db.session.commit()
+            with patch("app.services.call_balance_notices._send_notice", return_value=True) as send:
+                process_call_balance_notices(now)
+                send.assert_not_called()
+                process_call_balance_notices(now + timedelta(days=1))
+                process_call_balance_notices(now + timedelta(days=1))
+                send.assert_called_once_with("max", 456, "expired")
+
+    def test_used_up_package_sends_a_tariff_notice(self) -> None:
+        self.app.config["TRY_CALLS_NUMBER"] = 0
+        call_id = self._create_queued_call()
+        with self.app.app_context():
+            user = db.session.get(AppUser, self.user_id)
+            user.telegram_user_id = 123
+            call = db.session.get(CallSession, call_id)
+            call.meta_json = {**call.meta_json, "call_budget_seconds": 60,
+                              "connected_at": (datetime.utcnow() - timedelta(seconds=61)).isoformat()}
+            db.session.add(SubscriptionPurchase(
+                app_user_id=user.id, invoice_id="package", plan_name="Пакет минут", amount=100,
+                status="paid", paid_at=datetime.utcnow() - timedelta(days=1),
+                provider_payload_json={"pricing_plan": {"kind": "call_package", "minutes_included": 1}},
+            ))
+            db.session.add(CallSession(
+                app_user_id=user.id, character_slug="domovenok-kuzya", status="finished",
+                started_at=datetime.utcnow() - timedelta(hours=1, minutes=3),
+                ended_at=datetime.utcnow() - timedelta(hours=1),
+            ))
+            db.session.commit()
+        response = self.client.post(f"/api/call-sessions/{call_id}/finish")
+        self.assertFalse(response.get_json()["has_call_access"])
+        with self.app.app_context(), patch("app.services.call_balance_notices._send_notice", return_value=True) as send:
+            process_call_balance_notices()
+            send.assert_called_once_with("telegram", 123, "package")
 
     def test_queue_timeout_does_not_consume_minutes(self) -> None:
         call_id = self._create_queued_call()

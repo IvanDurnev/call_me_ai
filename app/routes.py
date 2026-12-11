@@ -46,6 +46,7 @@ from .max_miniapp_session import clear_max_miniapp_session, current_max_miniapp_
 from .messenger_links import CONNECT_ACCOUNT_LABEL, build_bot_start_url, build_connect_account_url, max_connect_account_button
 from .services.admin_users import build_admin_user_summaries
 from .services.bot_chat import BOT_LABELS, BOT_SETTINGS
+from .services.call_balance_notices import call_balance, lock_call_account, record_exhausted_balance
 from .services.email_auth import MESSENGER_LINK_PURPOSE, consume_messenger_link_code, issue_messenger_registration_code
 from .services.openai_models import list_openai_models, supports_text_chat
 from .models import AdminUser, AppUser, CallSession, CorporatePage, ChatMessage, ChatOperation, Hero, MobileAuthToken, PricingPlan, SubscriptionPurchase
@@ -1530,7 +1531,7 @@ def max_index():
         action_url = url_for("main.verify_email", email=user.email, purpose="verify_email", next=next_url)
     elif not _app_user_has_call_access(user):
         blocked = "minutes"
-        action_url = url_for("main.account")
+        action_url = url_for("main.account", plans=1)
     else:
         blocked = action_url = None
         characters = [
@@ -1661,6 +1662,8 @@ def _render_index(platform: str):
 
 def _web_account_summary(state: dict) -> dict:
     trial = max(0, int(state.get("trial_remaining_minutes") or 0))
+    trial_seconds = state.get("trial_remaining_seconds", trial * 60)
+    trial_label = f"{trial_seconds} сек." if 0 < trial_seconds < 60 else f"{trial} мин"
     package = max(0, int(state.get("package_remaining_minutes") or 0))
     subscription = state.get("current_subscription") or {}
     plan_name = str(subscription.get("plan_name") or "").strip()
@@ -1669,7 +1672,7 @@ def _web_account_summary(state: dict) -> dict:
     unlimited = subscription.get("kind") == "unlimited"
     detail = []
     if trial:
-        detail.append(f"Пробные: {trial} мин")
+        detail.append(f"Пробные: {trial_label}")
     if package:
         detail.append(f"В пакете: {package} мин")
     status = "Нет активной подписки"
@@ -1681,10 +1684,11 @@ def _web_account_summary(state: dict) -> dict:
             status += " · без автопродления"
     elif subscription:
         status = "Пакет минут активен"
+    balance_label = f"{trial + package} мин" if package else trial_label
     return {
         "remaining_minutes": trial + package,
         "unlimited": unlimited,
-        "minutes_label": "Безлимит" if unlimited else f"{trial + package} мин",
+        "minutes_label": "Безлимит" if unlimited else balance_label,
         "minutes_detail": "Без ограничения минут" if unlimited else " · ".join(detail) or "Выберите тариф в личном кабинете",
         "subscription_name": plan_name or "Подписка не подключена",
         "subscription_status": status,
@@ -1762,6 +1766,8 @@ def miniapp(slug: str):
 
 @main_bp.get("/miniapp")
 def telegram_picker():
+    user = _current_app_user()
+    blocked = "minutes" if _app_user_ready_for_calls(user) and not _app_user_has_call_access(user) else None
     characters = [
         character
         for character in _serialize_characters(list_characters())
@@ -1770,6 +1776,7 @@ def telegram_picker():
     items = [{**character, "link": url_for("main.miniapp", slug=character["slug"], source="telegram-miniapp")} for character in characters]
     return render_template(
         "messenger_picker.html", platform="telegram", characters=items,
+        blocked=blocked, action_url=url_for("main.account", plans=1), telegram_auth_required=user is None,
         telegram_auth_url=url_for("main.telegram_miniapp_auth"),
         connect_account_url=url_for("main.messenger_connect_page", channel="telegram"),
     )
@@ -2135,7 +2142,8 @@ def register():
                 _login_app_user(user)
                 return redirect(url_for("main.verify_email", email=user.email, purpose="verify_email", next=next_url))
 
-    return render_template("register.html", error=error, form_data=form_data, next_url=next_url, current_user=None)
+    return render_template("register.html", error=error, form_data=form_data, next_url=next_url, current_user=None,
+                           trial_calls_limit=_trial_calls_limit())
 
 
 @main_bp.route("/login", methods=["GET", "POST"])
@@ -2486,9 +2494,8 @@ def account():
         "account.html",
         current_user=user,
         purchases=purchases,
-        has_trial_available=access_state["trial_remaining_minutes"] > 0,
-        remaining_trial_minutes=access_state["trial_remaining_minutes"],
-        trial_calls_limit=_trial_calls_limit(),
+        open_plans=request.args.get("plans") == "1",
+        remaining_trial_seconds=access_state["trial_remaining_seconds"],
         package_remaining_minutes=access_state["package_remaining_minutes"],
         cloudpayments_enabled=_cloudpayments_ready(),
         cloudpayments_public_id=current_app.config.get("CLOUDPAYMENTS_PUBLIC_ID", ""),
@@ -3542,8 +3549,13 @@ def start_call_session_api():
             return jsonify({"ok": False, "error": "Нет доступа к корпоративной странице."}), 403
     elif not _app_user_ready_for_calls(app_user):
         return jsonify({"ok": False, "error": "Email verification required."}), 403
-    if corporate_page_id is None and not _app_user_access_state(app_user)["has_call_access"]:
-        return jsonify({"ok": False, "error": "Доступные минуты исчерпаны. Продлите тариф в личном кабинете."}), 403
+    call_budget_seconds = None
+    if corporate_page_id is None:
+        access_state = _app_user_access_state(app_user)
+        if not access_state["has_call_access"]:
+            return jsonify({"ok": False, "code": "minutes_exhausted",
+                            "error": "Доступные минуты исчерпаны. Выберите тариф, чтобы продолжить звонить."}), 403
+        call_budget_seconds = access_state["call_budget_seconds"]
 
     corporate_instructions = ""
     if corporate_page_id is not None:
@@ -3571,6 +3583,7 @@ def start_call_session_api():
             "provider": provider,
             "created_at": datetime.utcnow().isoformat(),
             "queue_aware": provider == "yandex" or (provider == "elevenlabs" and payload.get("queue_aware") is True),
+            "call_budget_seconds": call_budget_seconds,
             "conversation_log": [],
             "technical_log": [],
         },
@@ -3582,6 +3595,7 @@ def start_call_session_api():
         "ok": True,
         "provider": provider,
         "call_session_id": call_session.id,
+        "call_budget_seconds": call_budget_seconds,
     }
 
     if provider == "yandex":
@@ -3683,6 +3697,7 @@ def finish_call_session_api(call_session_id: int):
     if call_session.ended_at:
         return jsonify({"ok": True})
 
+    ended_at = datetime.utcnow()
     payload = request.get_json(silent=True) or {}
     provider = str((call_session.meta_json or {}).get("provider") or payload.get("provider") or _realtime_provider()).strip().lower()
     conversation_id = str(payload.get("conversation_id") or "").strip()
@@ -3751,18 +3766,33 @@ def finish_call_session_api(call_session_id: int):
         if normalized_items:
             meta["conversation_log"] = normalized_items[-200:]
 
-    call_session.meta_json = meta
-    call_session.mark_finished()
+    balance_user = lock_call_account(call_session)
+    db.session.refresh(call_session, with_for_update=True)
+    if call_session.ended_at:
+        return jsonify({"ok": True})
+    before = call_balance(balance_user) if balance_user else None
+    call_session.meta_json = {**(call_session.meta_json or {}), **meta}
+    meta = call_session.meta_json
+    call_session.status = "finished"
+    call_session.ended_at = ended_at
     if meta.get("queue_aware"):
-        if provider_duration is not None:
+        if "call_budget_seconds" in meta and meta.get("connected_at"):
+            call_session.started_at = min(datetime.fromisoformat(meta["connected_at"]), ended_at)
+        elif provider_duration is not None and not ("call_budget_seconds" in meta and meta.get("queued_at")):
             call_session.started_at = call_session.ended_at - timedelta(seconds=provider_duration)
         elif meta.get("connected_at"):
             call_session.started_at = min(datetime.fromisoformat(meta["connected_at"]), call_session.ended_at)
         else:
             call_session.started_at = call_session.ended_at
             call_session.status = "failed"
+    budget = meta.get("call_budget_seconds")
+    if budget and meta["ended_by"] == "balance_limit" and call_session.status == "finished":
+        elapsed = (ended_at - call_session.started_at).total_seconds()
+        if budget - 1 <= elapsed < budget:
+            call_session.started_at = ended_at - timedelta(seconds=budget)
+    has_call_access = record_exhausted_balance(call_session, balance_user, before)
     db.session.commit()
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "has_call_access": has_call_access})
 
 
 def _chat_sync_user():

@@ -29,8 +29,8 @@
             <div class="voice-card">
               <h2>Пробное время</h2>
               <p class="voice-meta">
-                {% if has_trial_available %}
-                  У вас осталось {{ remaining_trial_minutes }} из {{ trial_calls_limit }} тестовых минут.
+                {% if remaining_trial_seconds %}
+                  Остаток пробного времени: {% if remaining_trial_seconds == 60 %}1 минута{% else %}{{ remaining_trial_seconds }} сек.{% endif %}
                 {% else %}
                   Тестовые минуты исчерпаны.
                 {% endif %}
@@ -215,7 +215,7 @@
     </main>
 
     {% if not current_subscription %}
-      <div class="modal-backdrop" id="plan-modal" hidden>
+      <div class="modal-backdrop" id="plan-modal" data-open-on-load="{{ 'true' if open_plans and cloudpayments_enabled and pricing_plans else 'false' }}" hidden>
         <div class="modal-card">
           <div class="voice-card-head">
             <div>
@@ -296,6 +296,6 @@
       </div>
     {% endif %}
     <script src="https://widget.cloudpayments.ru/bundles/cloudpayments"></script>
-    <script src="{{ url_for('static', filename='account.js', v='20260416doubleconsent') }}"></script>
+    <script src="{{ url_for('static', filename='account.js', v='plans-link-1') }}"></script>
   </body>
 </html>

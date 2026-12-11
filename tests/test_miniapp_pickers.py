@@ -17,7 +17,7 @@ from app.account_linking import build_link_payload, link_max_account, link_teleg
 from app.max_miniapp_session import MAX_SESSION_COOKIE
 from app.routes import main_bp
 from app.extensions import db
-from app.models import AppUser, CallSession, Hero, SubscriptionPurchase
+from app.models import AppUser, CallSession, Hero, PricingPlan, SubscriptionPurchase
 
 
 class MiniappPickerVisibilityTests(unittest.TestCase):
@@ -95,6 +95,23 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
                      realtime_settings_json={"show_in_max": True}),
             ])
             db.session.commit()
+
+    def test_purchase_link_opens_plan_selection_after_login(self):
+        self.app.config.update(CLOUDPAYMENTS_PUBLIC_ID="test-id", CLOUDPAYMENTS_API_PASSWORD="test-key")
+        with self.app.app_context():
+            db.session.add(PricingPlan(code="minutes", name="Пакет минут", price=100, calls_included=10, is_active=True))
+            db.session.commit()
+
+        self.assertIn("1 минута звонков после регистрации", self.client.get("/register").text)
+        login = self.client.get("/account?plans=1")
+        self.assertEqual(login.status_code, 302)
+        self.assertIn("account?plans%3D1", login.location)
+
+        with self.client.session_transaction() as state:
+            state["app_user_id"] = 7
+        account = self.client.get("/account?plans=1").text
+        self.assertIn('data-open-on-load="true"', account)
+        self.assertIn("Перейти к оплате", account)
 
     def test_telegram_visibility_only_hides_the_character_in_telegram(self):
         self._create_max_heroes()

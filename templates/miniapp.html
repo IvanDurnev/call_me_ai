@@ -11,7 +11,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ character.name }}</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='max-mic-permission-1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='call-budget-1') }}">
   </head>
   <body
     class="miniapp-page"
@@ -66,6 +66,8 @@
             <button class="call-btn call-btn-primary call-btn-single" id="mic-btn" type="button" {% if not call_access_available %}disabled{% endif %}>
               {% if call_access_available %}Позвонить{% else %}Минуты закончились{% endif %}
             </button>
+            <a class="call-btn call-btn-secondary call-link-btn" id="call-plans-link"
+              href="{{ url_for('main.account', plans=1) }}" {% if call_access_available %}hidden{% endif %}>Выбрать тариф</a>
             {% if is_max %}
               <button class="call-btn call-btn-secondary max-mic-settings" id="max-mic-settings" type="button" hidden>Открыть настройки</button>
             {% endif %}
@@ -82,6 +84,6 @@
     <script src="{{ url_for('static', filename='vendor/marked-18.1.3.umd.js') }}"></script>
     <script src="{{ url_for('static', filename='vendor/purify-3.4.17.min.js') }}"></script>
     <script src="{{ url_for('static', filename='chat-markdown.js', v='20261103markdown') }}"></script>
-    <script src="{{ url_for('static', filename='call.js', v='max-mic-permission-1') }}"></script>
+    <script src="{{ url_for('static', filename='call.js', v='call-budget-1') }}"></script>
   </body>
 </html>

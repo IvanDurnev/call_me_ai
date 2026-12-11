@@ -9,11 +9,24 @@ from ..extensions import db
 from ..models import AppUser, CallSession, PricingPlan, SubscriptionPurchase
 
 
-def _call_billed_minutes(call: CallSession) -> int:
+def list_call_usage(user_ids: list[int]):
+    return (
+        db.session.query(
+            CallSession.app_user_id, CallSession.corporate_page_id, CallSession.status,
+            CallSession.started_at, CallSession.ended_at,
+            CallSession.meta_json["call_budget_seconds"].as_integer().label("call_budget_seconds"),
+        )
+        .filter(CallSession.app_user_id.in_(user_ids),
+                or_(CallSession.ended_at.isnot(None), CallSession.status == "finished"))
+        .order_by(CallSession.started_at.asc(), CallSession.id.asc())
+        .all()
+    )
+
+
+def _call_duration_seconds(call) -> float:
     if not call.started_at or not call.ended_at:
         return 0
-    duration_seconds = max(0.0, (call.ended_at - call.started_at).total_seconds())
-    return max(0, math.floor(duration_seconds / 60))
+    return max(0.0, (call.ended_at - call.started_at).total_seconds())
 
 
 def _purchase_plan_snapshot(
@@ -80,7 +93,7 @@ def build_user_access_state(
     *,
     trial_minutes_limit: int,
     purchases: list[SubscriptionPurchase] | None = None,
-    calls: list[CallSession] | None = None,
+    calls: list | None = None,
     plan_cache: dict[str, PricingPlan | None] | None = None,
     now: datetime | None = None,
 ) -> dict:
@@ -88,6 +101,8 @@ def build_user_access_state(
         "trial_total_minutes": max(0, int(trial_minutes_limit)),
         "trial_remaining_minutes": 0,
         "trial_used_minutes": 0,
+        "trial_remaining_seconds": 0,
+        "call_budget_seconds": 0,
         "trial_calls_tried": False,
         "package_total_minutes": 0,
         "package_remaining_minutes": 0,
@@ -105,14 +120,7 @@ def build_user_access_state(
             .all()
         )
     if calls is None:
-        calls = (
-            CallSession.query.filter(
-                CallSession.app_user_id == user.id,
-                or_(CallSession.ended_at.isnot(None), CallSession.status == "finished"),
-            )
-            .order_by(CallSession.started_at.asc(), CallSession.id.asc())
-            .all()
-        )
+        calls = list_call_usage([user.id])
 
     if plan_cache is None:
         plan_cache = {}
@@ -127,40 +135,47 @@ def build_user_access_state(
                 {
                     **snapshot,
                     "minutes_total": snapshot["minutes_included"],
-                    "minutes_remaining": snapshot["minutes_included"],
+                    "seconds_remaining": snapshot["minutes_included"] * 60,
                 }
             )
 
-    trial_remaining_minutes = max(0, int(trial_minutes_limit))
+    trial_remaining_seconds = max(0, int(trial_minutes_limit)) * 60
+    legacy_trial_seconds = 5 * 60
     trial_calls_tried = False
 
     for call in calls:
-        if call.corporate_page_id:
+        if call.corporate_page_id or call.status == "failed":
             continue
-        billed_minutes = _call_billed_minutes(call)
+        elapsed_seconds = _call_duration_seconds(call)
+        budget = (call.meta_json or {}).get("call_budget_seconds") if isinstance(call, CallSession) else call.call_budget_seconds
+        if budget is not None:
+            elapsed_seconds = min(elapsed_seconds, budget)
         call_started_at = call.started_at or call.ended_at or datetime.utcnow()
         active_unlimited = _find_active_unlimited_bucket(unlimited_buckets, call_started_at)
         if (
             not active_unlimited
-            and trial_remaining_minutes > 0
+            and trial_remaining_seconds > 0
             and call.status == "finished"
             and call.started_at and call.ended_at
             and call.ended_at > call.started_at
         ):
             trial_calls_tried = True
-        if billed_minutes <= 0:
+        if elapsed_seconds <= 0:
             continue
         if active_unlimited:
             # While an unlimited plan is active, we do not spend any minute balance at all:
             # neither purchased minute packages nor trial minutes.
             continue
 
-        remaining_to_bill = billed_minutes
-
-        if remaining_to_bill > 0 and trial_remaining_minutes > 0:
-            consume = min(trial_remaining_minutes, remaining_to_bill)
-            trial_remaining_minutes -= consume
-            remaining_to_bill -= consume
+        trial_seconds = min(trial_remaining_seconds, elapsed_seconds)
+        trial_remaining_seconds -= trial_seconds
+        remaining_to_bill = elapsed_seconds - trial_seconds
+        if budget is None:
+            # Keep historical package debits based on the original five-minute trial.
+            legacy_billed_seconds = math.floor(elapsed_seconds / 60) * 60
+            legacy_trial_used = min(legacy_trial_seconds, legacy_billed_seconds)
+            legacy_trial_seconds -= legacy_trial_used
+            remaining_to_bill = legacy_billed_seconds - legacy_trial_used
 
         # After trial minutes are exhausted, we start consuming purchased minute packages.
         for bucket in package_buckets:
@@ -168,17 +183,19 @@ def build_user_access_state(
                 break
             if bucket["paid_at"] and bucket["paid_at"] > call_started_at:
                 continue
-            if bucket["minutes_remaining"] <= 0:
+            if bucket["seconds_remaining"] <= 0:
                 continue
-            consume = min(bucket["minutes_remaining"], remaining_to_bill)
-            bucket["minutes_remaining"] -= consume
+            consume = min(bucket["seconds_remaining"], remaining_to_bill)
+            bucket["seconds_remaining"] -= consume
             remaining_to_bill -= consume
 
     now = now or datetime.utcnow()
     active_unlimited = _find_active_unlimited_bucket(list(reversed(unlimited_buckets)), now)
 
     package_total_minutes = sum(bucket["minutes_total"] for bucket in package_buckets)
-    package_remaining_minutes = sum(bucket["minutes_remaining"] for bucket in package_buckets)
+    package_remaining_seconds = sum(bucket["seconds_remaining"] for bucket in package_buckets)
+    package_remaining_minutes = math.ceil(package_remaining_seconds / 60)
+    trial_remaining_minutes = math.ceil(trial_remaining_seconds / 60)
     trial_used_minutes = max(0, int(trial_minutes_limit) - trial_remaining_minutes)
     package_used_minutes = max(0, package_total_minutes - package_remaining_minutes)
 
@@ -216,7 +233,7 @@ def build_user_access_state(
             (
                 bucket
                 for bucket in reversed(package_buckets)
-                if bucket["minutes_remaining"] > 0
+                if bucket["seconds_remaining"] > 0
             ),
             None,
         )
@@ -248,6 +265,8 @@ def build_user_access_state(
         "trial_total_minutes": max(0, int(trial_minutes_limit)),
         "trial_remaining_minutes": trial_remaining_minutes,
         "trial_used_minutes": trial_used_minutes,
+        "trial_remaining_seconds": math.ceil(trial_remaining_seconds),
+        "call_budget_seconds": None if active_unlimited else math.ceil(trial_remaining_seconds + package_remaining_seconds),
         "trial_calls_tried": trial_calls_tried,
         "package_total_minutes": package_total_minutes,
         "package_remaining_minutes": package_remaining_minutes,

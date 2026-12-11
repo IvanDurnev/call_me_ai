@@ -9,6 +9,7 @@ import wave
 from contextlib import suppress
 from datetime import datetime
 from threading import Event, Lock, Thread
+from time import monotonic
 
 from flask import current_app, has_request_context, session
 from simple_websocket.errors import ConnectionClosed as BrowserConnectionClosed
@@ -18,6 +19,7 @@ from .characters import build_character_identity_prompt, build_realtime_session_
 from .extensions import db
 from .models import AppUser, CallSession
 from .services.billing import build_user_access_state
+from .services.call_balance_notices import call_balance, lock_call_account, record_exhausted_balance
 from .services.elevenlabs_audio import stream_speech, transcribe_audio
 from .services.llm import generate_chat_reply
 from .services.openai_client import build_openai_websocket_options
@@ -58,6 +60,7 @@ class SocketBridge:
             user = current_max_miniapp_user()
             self.authenticated_user_id = user.id if user else None
         self.call_session_id: int | None = None
+        self.call_deadline: float | None = None
         self.greeted = False
         self.pending_user_transcripts: dict[str, str] = {}
         self.seen_conversation_keys: set[str] = set()
@@ -169,6 +172,7 @@ class SocketBridge:
                                 or not corporate_access(app_user, page_id, self.character_slug)):
                             raise ValueError("Нет доступа к корпоративному звонку.")
                     self.call_session_id = existing_call_session.id
+                    self._set_call_budget((existing_call_session.meta_json or {}).get("call_budget_seconds"))
                     return
 
             access_state = build_user_access_state(
@@ -190,6 +194,7 @@ class SocketBridge:
                     "app_user_name": app_user.name,
                     "character_name": self.character["name"],
                     "provider": self.provider,
+                    "call_budget_seconds": access_state["call_budget_seconds"],
                     "created_at": datetime.utcnow().isoformat(),
                     "conversation_log": [],
                     "technical_log": [],
@@ -198,6 +203,11 @@ class SocketBridge:
             db.session.add(call_session)
             db.session.commit()
             self.call_session_id = call_session.id
+            self._set_call_budget(access_state["call_budget_seconds"])
+
+    def _set_call_budget(self, seconds: int | None) -> None:
+        if seconds is not None:
+            self.call_deadline = monotonic() + seconds
 
     def _append_call_session_log(self, source: str, message: str, payload: dict | None = None) -> None:
         if self.call_session_id is None:
@@ -387,15 +397,22 @@ class SocketBridge:
         if event_type in {"error", "session.created", "session.updated", "response.done"}:
             logging.info("Realtime event %s for %s", event_type, self.character_slug)
 
-    def _finish_call_session(self) -> None:
+    def _finish_call_session(self) -> bool | None:
         if self.call_session_id is None:
             return
         with self.app.app_context():
             call_session = db.session.get(CallSession, self.call_session_id)
             if not call_session:
                 return
+            user = lock_call_account(call_session)
+            db.session.refresh(call_session, with_for_update=True)
+            if call_session.ended_at:
+                return
+            before = call_balance(user) if user else None
             call_session.mark_finished()
+            has_access = record_exhausted_balance(call_session, user, before)
             db.session.commit()
+        return has_access
 
     def _handle_openai_browser_message(self, payload: dict) -> None:
         message_type = payload.get("type")
@@ -626,8 +643,12 @@ class SocketBridge:
     def pump_browser_loop(self) -> None:
         try:
             while not self.closed:
-                raw_message = self.browser_ws.receive()
+                timeout = None if self.call_deadline is None else self.call_deadline - monotonic()
+                raw_message = self.browser_ws.receive(timeout=timeout) if timeout is None or timeout > 0 else None
                 if raw_message is None:
+                    if self.call_deadline is not None and monotonic() >= self.call_deadline:
+                        has_access = self._finish_call_session()
+                        self._send_browser({"type": "call.balance_limit", "has_call_access": has_access})
                     break
                 self._handle_browser_message(raw_message)
         except BrowserConnectionClosed as exc:

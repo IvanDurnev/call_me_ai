@@ -3,11 +3,8 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 
-from sqlalchemy import or_
-from sqlalchemy.orm import load_only
-
-from ..models import AppUser, CallSession, PricingPlan, SubscriptionPurchase
-from .billing import build_user_access_state
+from ..models import AppUser, PricingPlan, SubscriptionPurchase
+from .billing import build_user_access_state, list_call_usage
 
 
 def build_admin_user_summaries(users: list[AppUser], *, trial_minutes_limit: int) -> dict[int, dict]:
@@ -23,17 +20,7 @@ def build_admin_user_summaries(users: list[AppUser], *, trial_minutes_limit: int
     )
     for purchase in purchases:
         purchases_by_user[purchase.app_user_id].append(purchase)
-    calls = (
-        CallSession.query.options(load_only(
-            CallSession.id, CallSession.app_user_id, CallSession.status,
-            CallSession.started_at, CallSession.ended_at, CallSession.corporate_page_id,
-        ))
-        .filter(CallSession.app_user_id.in_(user_ids),
-                or_(CallSession.ended_at.isnot(None), CallSession.status == 'finished'))
-        .order_by(CallSession.started_at.asc(), CallSession.id.asc())
-        .all()
-    )
-    for call in calls:
+    for call in list_call_usage(user_ids):
         calls_by_user[call.app_user_id].append(call)
     plans = {plan.code: plan for plan in PricingPlan.query.all()}
     now = datetime.utcnow()

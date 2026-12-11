@@ -12,6 +12,7 @@ import fcntl
 
 from ..extensions import db
 from ..models import PricingPlan, SubscriptionPurchase
+from .call_balance_notices import process_call_balance_notices
 from .cloudpayments import charge_cloudpayments_token
 
 
@@ -157,19 +158,23 @@ def start_recurring_worker_once(app) -> None:
     with _worker_lock:
         if _worker_started:
             return
-        if not _acquire_recurring_file_lock():
-            logging.info("Recurring worker skipped: another process already owns the lock")
-            return
-
         interval_seconds = max(30, int(app.config.get("SUBSCRIPTION_RENEW_CHECK_INTERVAL_SECONDS", 60)))
 
         def worker() -> None:
+            while not _acquire_recurring_file_lock():
+                # The previous web worker can still own the lock during a graceful reload.
+                time.sleep(interval_seconds)
             while True:
                 try:
                     with app.app_context():
                         process_due_recurring_purchases()
                 except Exception as exc:  # noqa: BLE001
                     logging.exception("Recurring worker cycle failed: %s", exc)
+                try:
+                    with app.app_context():
+                        process_call_balance_notices()
+                except Exception:
+                    logging.exception("Call balance notification cycle failed")
                 time.sleep(interval_seconds)
 
         thread = threading.Thread(target=worker, name="subscription-recurring", daemon=True)

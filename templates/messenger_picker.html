@@ -16,6 +16,7 @@
       {% endif %}
     {% else %}
       data-telegram-auth-url="{{ telegram_auth_url }}" data-telegram-connect-account-url="{{ connect_account_url }}"
+      {% if telegram_auth_required %}data-telegram-auth-mode="redirect"{% endif %}
     {% endif %}>
     <div class="landing-bg" aria-hidden="true"></div>
     <div class="landing-overlay" aria-hidden="true"></div>

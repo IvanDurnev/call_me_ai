@@ -387,3 +387,4 @@ resumeSubscriptionButton?.addEventListener("click", async () => {
 
 syncPaymentHistoryToggle();
 syncPlanPaymentTerms();
+if (planModal?.dataset.openOnLoad === "true") openPlanModal();

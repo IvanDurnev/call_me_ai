@@ -19,6 +19,7 @@ let callAccessAvailable = body.dataset.callAccessAvailable === "true";
 const logNode = document.getElementById("call-log");
 const callWaveNode = document.getElementById("call-wave");
 const micButton = document.getElementById("mic-btn");
+const callPlansLink = document.getElementById("call-plans-link");
 const maxMicSettingsButton = document.getElementById("max-mic-settings");
 const connectionState = document.getElementById("connection-state");
 const statusDot = document.getElementById("status-dot");
@@ -82,6 +83,8 @@ let silenceStartedAt = 0;
 let interruptLoggedAt = 0;
 let callStartedAt = null;
 let callTimerInterval = null;
+let callBudgetTimeout = null;
+let callEndReason = null;
 let providerInputSampleRate = realtimeProvider !== "openai" ? 16000 : 24000;
 let providerOutputSampleRate = realtimeProvider === "elevenlabs" ? 16000 : 24000;
 let callSessionId = null;
@@ -284,7 +287,7 @@ async function loadWebCallHistory() {
 }
 
 async function loadWebAccountSummary() {
-  if (!document.getElementById("web-balance-value")) return;
+  if (!document.getElementById("web-balance-value") && !callPlansLink) return;
   try {
     const response = await fetch("/api/web/account-summary", {cache: "no-store", signal: window.AbortSignal?.timeout?.(15000)});
     const payload = await response.json();
@@ -296,7 +299,8 @@ async function loadWebAccountSummary() {
       "web-subscription-name": summary.subscription_name,
       "web-subscription-status": summary.subscription_status,
     })) {
-      document.getElementById(id).textContent = value;
+      const element = document.getElementById(id);
+      if (element) element.textContent = value;
     }
     callAccessAvailable = summary.has_call_access;
     syncCallControls();
@@ -752,6 +756,7 @@ function updateWaveLiveState(live) {
 function syncCallControls() {
   updateWaveLiveState(callActive);
   updateWebChatComposerState();
+  if (callPlansLink) callPlansLink.hidden = callAccessAvailable || callActive || connecting;
   if (isArchivedWebCharacter()) {
     setMicButtonState("Герой недоступен", true);
     return;
@@ -832,16 +837,21 @@ function updateCallTimer() {
   callTimerNode.textContent = formatCallTimer((Date.now() - callStartedAt) / 1000);
 }
 
-function startCallTimer() {
+function startCallTimer(budgetSeconds = null) {
   callStartedAt = Date.now();
   updateCallTimer();
   if (callTimerInterval) {
     window.clearInterval(callTimerInterval);
   }
   callTimerInterval = window.setInterval(updateCallTimer, 1000);
+  if (Number.isFinite(budgetSeconds) && budgetSeconds > 0) {
+    callBudgetTimeout = window.setTimeout(() => endCall("balance_limit"), budgetSeconds * 1000);
+  }
 }
 
 function stopCallTimer() {
+  window.clearTimeout(callBudgetTimeout);
+  callBudgetTimeout = null;
   if (callTimerInterval) {
     window.clearInterval(callTimerInterval);
     callTimerInterval = null;
@@ -1575,7 +1585,15 @@ async function finishCallSession(reason = "client") {
       }),
       keepalive: true,
     });
-    if (response.ok) await Promise.all([loadWebCallHistory(), loadWebAccountSummary()]);
+    if (response.ok) {
+      const {has_call_access: hasAccess} = await response.json();
+      if (typeof hasAccess === "boolean") {
+        callAccessAvailable = hasAccess;
+        if (!hasAccess && !callActive && !connecting) setConnectionState("Доступные минуты исчерпаны", false);
+        syncCallControls();
+      }
+      await Promise.all([loadWebCallHistory(), loadWebAccountSummary()]);
+    }
   } catch {
     // Best-effort finish request.
   }
@@ -1613,12 +1631,13 @@ function attachCommonSocketHandlers(connection = socket, onClose, reportedBusy =
     pendingResponseAfterCommit = false;
     pendingAutoEnd = false;
     const showBusy = busy || (timedOut && maxCallAvailabilityUrl);
-    setConnectionState(showBusy ? busyMessage : timedOut ? "Время ожидания истекло. Попробуйте позвонить позже." : "Соединение завершено", false);
+    setConnectionState(!callAccessAvailable ? "Доступные минуты исчерпаны"
+      : showBusy ? busyMessage : timedOut ? "Время ожидания истекло. Попробуйте позвонить позже." : "Соединение завершено", false);
     stopAssistantPlayback();
     awaitingResponse = false;
     syncCallControls();
     logLine(busy ? busyMessage : timedOut ? "Все линии заняты. Попробуйте позвонить позже." : manuallyClosed ? "Звонок завершён." : "Соединение оборвалось.");
-    void finishCallSession(busy ? "provider_busy" : timedOut ? "queue_timeout" : manuallyClosed ? "manual" : "disconnect");
+    void finishCallSession(busy ? "provider_busy" : timedOut ? "queue_timeout" : callEndReason || "disconnect");
     if (realtimeProvider === "openai") {
       void loadWebCallHistory();
       void loadWebAccountSummary();
@@ -1658,6 +1677,12 @@ function connectOpenAi() {
 
     if (payload.type === "call.ready") {
       logLine(`${payload.character.name} готов говорить.`);
+      return;
+    }
+
+    if (payload.type === "call.balance_limit") {
+      if (typeof payload.has_call_access === "boolean") callAccessAvailable = payload.has_call_access;
+      manuallyClosed = true;
       return;
     }
 
@@ -1765,14 +1790,14 @@ function connectOpenAi() {
   attachCommonSocketHandlers();
 }
 
-function admitStreamingCall() {
+function admitStreamingCall(budgetSeconds) {
   if (callActive || manuallyClosed || queueTimedOut) return;
   callQueued = false;
   connecting = false;
   stopRingbackTone();
   stopAssistantPlayback();
   callActive = true;
-  startCallTimer();
+  startCallTimer(budgetSeconds);
   setConnectionState("На линии", true);
   syncCallControls();
   callConnectedRequest = fetch(`/api/call-sessions/${callSessionId}/connected`, {method: "POST"}).catch(() => null);
@@ -1855,7 +1880,7 @@ function connectStreamingCall(sessionPayload, throughRelay = false) {
         logLine("Вы в очереди. Соединим автоматически, когда освободится линия. Время ожидания не расходует минуты.");
         syncCallControls();
       } else if (status === "admitted") {
-        admitStreamingCall();
+        admitStreamingCall(sessionPayload.call_budget_seconds);
       } else if (status === "timed_out") {
         queueTimedOut = true;
         setConnectionState("Время ожидания истекло. Попробуйте позвонить позже.", false);
@@ -1867,7 +1892,7 @@ function connectStreamingCall(sessionPayload, throughRelay = false) {
     // Queue hold audio arrives after the waiting event and must not start the timer.
     if (!callQueued && ["audio", "user_transcript", "agent_response", "agent_response_correction"].includes(payload.type)) {
       clearTimeout(deadline);
-      admitStreamingCall();
+      admitStreamingCall(sessionPayload.call_budget_seconds);
     }
 
     if (payload.type === "audio" && payload.audio_event?.audio_base_64) {
@@ -1950,6 +1975,7 @@ async function connect() {
   queueTimedOut = false;
   callConnectedRequest = null;
   manuallyClosed = false;
+  callEndReason = null;
   finishingCallSession = false;
   syncCallControls();
   await startRingbackTone();
@@ -1965,6 +1991,7 @@ async function connect() {
 
 function endCall(reason = "manual") {
   manuallyClosed = true;
+  callEndReason = reason;
   pendingAutoEnd = false;
   stopRingbackTone();
   if (socket?.readyState === WebSocket.OPEN) {
@@ -2031,8 +2058,10 @@ micButton.addEventListener("click", async () => {
   } catch (error) {
     connecting = false;
     stopRingbackTone();
+    if (error.code === "minutes_exhausted") callAccessAvailable = false;
     syncCallControls();
-    setConnectionState(maxCallAvailabilityUrl && isCallCapacityError(error) ? MAX_BUSY_MESSAGE : "Соединение не удалось", false);
+    setConnectionState(!callAccessAvailable ? "Доступные минуты исчерпаны"
+      : maxCallAvailabilityUrl && isCallCapacityError(error) ? MAX_BUSY_MESSAGE : "Соединение не удалось", false);
     logLine(error instanceof Error ? error.message : String(error));
     await finishCallSession("setup_failed");
   }
@@ -2067,6 +2096,9 @@ updateCallTimer();
 syncCallControls();
 if (!callAccessAvailable) {
   setConnectionState("Доступные минуты исчерпаны", false);
+}
+if (callPlansLink) {
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) void loadWebAccountSummary(); });
 }
 
 webCharacterCardNodes.forEach((node) => {
