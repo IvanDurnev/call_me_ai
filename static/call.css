@@ -440,6 +440,11 @@ body {
   min-height: 0;
 }
 
+.miniapp-page[data-started-from="max-miniapp"] .phone-frame,
+.miniapp-page[data-started-from="max-miniapp"] .phone-screen {
+  border: 0;
+}
+
 .call-topline {
   display: flex;
   align-items: center;
