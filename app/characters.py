@@ -326,6 +326,10 @@ def ensure_default_heroes() -> None:
     db.session.commit()
 
 
+def shown_in_telegram(character: dict[str, Any]) -> bool:
+    return (character.get("realtime_settings") or {}).get("show_in_telegram") is not False
+
+
 def normalize_realtime_settings(settings: dict[str, Any] | None) -> dict[str, Any]:
     payload = dict(settings or {})
     normalized: dict[str, Any] = {}
@@ -404,6 +408,8 @@ def normalize_realtime_settings(settings: dict[str, Any] | None) -> dict[str, An
     provider = str(payload.get("provider") or "").strip().lower()
     if payload.get("show_in_max") is True:
         normalized["show_in_max"] = True
+    if isinstance(payload.get("show_in_telegram"), bool):
+        normalized["show_in_telegram"] = payload["show_in_telegram"]
     if provider in {"openai", "elevenlabs", "yandex"}:
         normalized["provider"] = provider
 

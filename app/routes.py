@@ -38,6 +38,7 @@ from .characters import (
     get_character,
     list_characters,
     normalize_realtime_settings,
+    shown_in_telegram,
 )
 from .call_failures import BUSY_CODE, BUSY_MESSAGE, is_quota_error, mark_unconnected_failed
 from .extensions import db
@@ -1764,7 +1765,7 @@ def telegram_picker():
     characters = [
         character
         for character in _serialize_characters(list_characters())
-        if _coerce_bool(character.get("is_active", True), default=True)
+        if _coerce_bool(character.get("is_active", True), default=True) and shown_in_telegram(character)
     ]
     items = [{**character, "link": url_for("main.miniapp", slug=character["slug"], source="telegram-miniapp")} for character in characters]
     return render_template(
@@ -1857,7 +1858,11 @@ def _render_miniapp(slug: str, started_from: str):
         return redirect(url_for("main.verify_email", email=app_user.email, purpose="verify_email", next=request.url))
 
     character = get_character(slug, include_inactive=False)
-    if not character or (started_from == "max-miniapp" and not _shown_in_max(character)):
+    if (
+        not character
+        or (started_from == "max-miniapp" and not _shown_in_max(character))
+        or (started_from == "telegram-miniapp" and not shown_in_telegram(character))
+    ):
         abort(404)
 
     ws_base = (current_app.config.get("PUBLIC_BASE_URL") or request.url_root).rstrip("/")
@@ -3040,7 +3045,7 @@ def create_hero_api():
         return jsonify({"ok": False, "error": "Hero name is required."}), 400
 
     settings = normalize_realtime_settings({
-        key: payload.get(key) for key in ("provider", "text_chat_model", "yandex_voice", "show_in_max")
+        key: payload.get(key) for key in ("provider", "text_chat_model", "yandex_voice", "show_in_max", "show_in_telegram")
     })
     provider = settings.get("provider") or _realtime_provider()
     elevenlabs_voice_id = str(payload.get("elevenlabs_voice_id") or "").strip()
@@ -3172,6 +3177,7 @@ def update_hero_api(slug: str):
     realtime_settings = normalize_realtime_settings(hero.realtime_settings_json)
     realtime_field_map = {
         "show_in_max": "show_in_max",
+        "show_in_telegram": "show_in_telegram",
         "text_chat_model": "text_chat_model",
         "provider": "provider",
         "realtime_model": "model",
@@ -3528,6 +3534,8 @@ def start_call_session_api():
         not browser_user or corporate_page_id is not None or not _shown_in_max(character)
     ):
         return jsonify({"ok": False, "error": "Звонок этому персонажу недоступен в MAX."}), 403
+    if started_from == "telegram-miniapp" and not shown_in_telegram(character):
+        return jsonify({"ok": False, "error": "Звонок этому персонажу недоступен в Telegram."}), 403
     if corporate_page_id is not None:
         from .corporate import corporate_access
         if type(corporate_page_id) is not int or not corporate_access(app_user, corporate_page_id, slug):
@@ -3983,6 +3991,7 @@ def _serialize_character(character: dict) -> dict:
     realtime_settings = normalize_realtime_settings(payload.get("realtime_settings"))
     payload["realtime_settings"] = realtime_settings
     payload["show_in_max"] = _shown_in_max(payload)
+    payload["show_in_telegram"] = shown_in_telegram(payload)
     payload["realtime_model"] = realtime_settings.get("model", "")
     payload["text_chat_model"] = realtime_settings.get("text_chat_model", "")
     payload["input_transcription_model"] = realtime_settings.get("input_transcription_model", "")

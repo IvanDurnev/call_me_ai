@@ -1186,6 +1186,19 @@ class CallSessionRoutesTests(unittest.TestCase):
         self.assertEqual(hidden.status_code, 200)
         self.assertFalse(hidden.json["hero"]["show_in_max"])
 
+    def test_hero_telegram_visibility_is_saved_on_create_and_edit(self) -> None:
+        with self.client.session_transaction() as state:
+            state[ADMIN_SESSION_KEY] = self.admin_id
+        created = self.client.post("/api/heroes", json={
+            "slug": "telegram-test", "name": "Telegram test", "provider": "openai", "show_in_telegram": False,
+        })
+        self.assertTrue(created.json["ok"])
+        self.assertFalse(created.json["hero"]["show_in_telegram"])
+        partial = self.client.patch("/api/heroes/telegram-test", json={"description": "Updated"})
+        self.assertFalse(partial.json["hero"]["show_in_telegram"])
+        enabled = self.client.patch("/api/heroes/telegram-test", json={"show_in_telegram": True})
+        self.assertTrue(enabled.json["hero"]["show_in_telegram"])
+
     def test_yandex_hero_configuration_and_call_lifecycle(self) -> None:
         from app.elevenlabs_relay import claim_browser_call
         from flask import session as request_session

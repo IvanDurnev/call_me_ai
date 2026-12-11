@@ -14,7 +14,7 @@ from flask import current_app, has_request_context, session
 from simple_websocket.errors import ConnectionClosed as BrowserConnectionClosed
 from websocket import WebSocket, WebSocketConnectionClosedException, WebSocketTimeoutException, create_connection
 
-from .characters import build_character_identity_prompt, build_realtime_session_config, build_runtime_instructions, get_character, normalize_realtime_settings
+from .characters import build_character_identity_prompt, build_realtime_session_config, build_runtime_instructions, get_character, normalize_realtime_settings, shown_in_telegram
 from .extensions import db
 from .models import AppUser, CallSession
 from .services.billing import build_user_access_state
@@ -150,6 +150,8 @@ class SocketBridge:
                 or not (self.character.get("realtime_settings") or {}).get("show_in_max")
             ):
                 raise ValueError("Звонок этому персонажу недоступен в MAX.")
+            if started_from == "telegram-miniapp" and not shown_in_telegram(self.character):
+                raise ValueError("Звонок этому персонажу недоступен в Telegram.")
 
             existing_call_session_id = payload.get("call_session_id")
             if existing_call_session_id:

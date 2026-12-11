@@ -96,6 +96,25 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
             ])
             db.session.commit()
 
+    def test_telegram_visibility_only_hides_the_character_in_telegram(self):
+        self._create_max_heroes()
+        self.app.config["TRY_CALLS_NUMBER"] = 1
+        with self.client.session_transaction() as state:
+            state["app_user_id"] = 7
+        with self.app.app_context():
+            hero = Hero.query.filter_by(slug="max-visible").one()
+            hero.realtime_settings_json = {"show_in_max": True, "show_in_telegram": False}
+            db.session.commit()
+
+        contacts = self.client.get("/miniapp?source=telegram-miniapp").text
+        self.assertIn("MAX Hidden Hero", contacts)
+        self.assertNotIn("MAX Visible Hero", contacts)
+        self.assertIn("MAX Visible Hero", self.client.get("/max/miniapp").text)
+        self.assertEqual(self.client.get("/miniapp/max-visible?source=telegram-miniapp").status_code, 404)
+        self.assertEqual(self.client.get("/miniapp/max-visible").status_code, 200)
+        payload = {"character_slug": "max-visible", "started_from": "telegram-miniapp"}
+        self.assertEqual(self.client.post("/api/call-sessions/start", json=payload).status_code, 403)
+
     def test_max_picker_requires_access_and_lists_only_enabled_heroes(self):
         self._create_max_heroes()
         path = "/max/miniapp"
