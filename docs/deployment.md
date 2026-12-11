@@ -91,6 +91,15 @@ tables, adds the nullable company reference to calls, and adds the email-code
 failed-attempt counter. It preserves existing records and Alembic history.
 The `static/uploads/corporate` directory must persist across deployments.
 
+The MAX chatbot stores its responder settings and the last 20 successful turns
+per user and character. Run `venv/bin/python -m scripts.prepare_max_bot_chat_schema`
+before reloading the web workers and restarting `call_me_ai_max_polling`. Video
+processing uses `ffmpeg` and `ffprobe` on the polling server. The bot uses the
+existing OpenAI API key. `MAX_BOT_MEDIA_MODEL` and `MAX_BOT_TRANSCRIPTION_MODEL`
+can override the default models for reading attachments and transcribing audio.
+When using webhooks instead of polling, set `MAX_WEBHOOK_SECRET` and register the
+same secret with MAX.
+
 ## Games subdomains (2026-11-06)
 
 `https://games.domovoice.ai/` and `https://www.games.domovoice.ai/` serve the

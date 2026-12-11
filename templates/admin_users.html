@@ -21,12 +21,7 @@
             </form>
           </div>
 
-          <nav class="admin-nav">
-            <a class="admin-nav-link{% if admin_section == 'heroes' %} is-active{% endif %}" href="{{ url_for('main.admin_heroes') }}">Персонажи</a>
-            <a class="admin-nav-link{% if admin_section == 'pricing_plans' %} is-active{% endif %}" href="{{ url_for('main.admin_pricing_plans') }}">Тарифы</a>
-            <a class="admin-nav-link{% if admin_section == 'users' %} is-active{% endif %}" href="{{ url_for('main.admin_users') }}">Пользователи</a>
-            <a class="admin-nav-link" href="{{ url_for('main.admin_corporate_pages') }}">Корпоративные страницы</a>
-          </nav>
+          {% include "admin_nav.html" %}
 
           <section class="hero-form users-table-card">
             <p class="hero-meta">Нажмите на заголовок столбца для сортировки. Пробные созвоны — завершённые звонки в рамках пробного времени, включая звонки короче минуты. Оплата — успешная покупка любого тарифа.</p>

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+import hmac
 import json
 import logging
 import sys
@@ -25,6 +26,7 @@ except ImportError:  # pragma: no cover
 
 from .account_linking import link_max_account
 from .messenger_links import build_heroes_url, build_voices_url
+from .services.max_bot_chat import handle_message
 
 
 max_bp = Blueprint("max", __name__)
@@ -220,6 +222,14 @@ def create_max_bot(flask_app) -> Bot:
     def command_voices(update, api: MaxClient) -> None:
         _send_to_update_recipient(update, api, _build_voices_message(flask_app))
 
+    @bot.on_update(UpdateTypes.MESSAGE_CREATED)
+    def on_message(update, api: MaxClient) -> None:
+        with flask_app.app_context():
+            try:
+                handle_message(update, api)
+            except Exception as exc:
+                flask_app.logger.warning("MAX message handler failed (%s)", type(exc).__name__)
+
     @bot.on_update(UpdateTypes.BOT_STARTED)
     def on_bot_started(update, api: MaxClient) -> None:
         with flask_app.app_context():
@@ -238,11 +248,13 @@ def create_max_bot(flask_app) -> Bot:
 @max_bp.post("/webhook")
 def max_webhook() -> Response:
     token = current_app.config["MAX_BOT_TOKEN"]
-    if not token:
+    if not token or current_app.config.get("MAX_BOT_MODE") == "polling":
         return Response(status=HTTPStatus.NO_CONTENT)
 
     secret = current_app.config.get("MAX_WEBHOOK_SECRET")
-    if secret and request.headers.get("X-Max-Bot-Api-Secret") != secret:
+    if not secret or not hmac.compare_digest(
+        secret.encode(), request.headers.get("X-Max-Bot-Api-Secret", "").encode()
+    ):
         return Response(status=HTTPStatus.FORBIDDEN)
 
     bot = create_max_bot(current_app._get_current_object())

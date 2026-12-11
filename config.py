@@ -50,6 +50,8 @@ class Config:
     MAX_BOT_APP_LINK = os.getenv("MAX_BOT_APP_LINK", "/max/miniapp").strip()
     MAX_BOT_LINK = os.getenv("MAX_BOT_LINK", "").strip()
     MAX_WEBHOOK_SECRET = os.getenv("MAX_WEBHOOK_SECRET", "")
+    MAX_BOT_MEDIA_MODEL = os.getenv("MAX_BOT_MEDIA_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
+    MAX_BOT_TRANSCRIPTION_MODEL = os.getenv("MAX_BOT_TRANSCRIPTION_MODEL", "gpt-transcribe").strip() or "gpt-transcribe"
     GAMES_PUBLIC_URL = os.getenv("GAMES_PUBLIC_URL", "").strip().rstrip("/")
     PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:5000").rstrip("/")
 

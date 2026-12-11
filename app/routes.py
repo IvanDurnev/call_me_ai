@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, session, url_for
 from sqlalchemy import and_, or_
-from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from werkzeug.utils import secure_filename
 
 from .services.chat_sync import begin_operation, retry_operation, merge_legacy_messages, ChatBusyError
@@ -43,7 +43,7 @@ from .call_failures import BUSY_CODE, BUSY_MESSAGE, is_quota_error, mark_unconne
 from .extensions import db
 from .services.admin_users import build_admin_user_summaries
 from .services.openai_models import list_openai_models, supports_text_chat
-from .models import AdminUser, AppUser, CallSession, CorporatePage, ChatMessage, ChatOperation, Hero, MobileAuthToken, PricingPlan, SubscriptionPurchase
+from .models import AdminUser, AppUser, CallSession, CorporatePage, ChatMessage, ChatOperation, Hero, MaxBotSettings, MobileAuthToken, PricingPlan, SubscriptionPurchase
 from .services import (
     build_user_access_state,
     build_voice_library_payload,
@@ -780,6 +780,7 @@ def _generate_text_chat_reply(
     character: dict,
     normalized_messages: list[dict[str, str]],
     chat_surface_label: str,
+    model: str | None = None,
 ) -> str:
     system_prompt = (
         f"{build_runtime_instructions(character, end_call_mode='function')}\n\n"
@@ -789,7 +790,7 @@ def _generate_text_chat_reply(
     )
     return generate_chat_reply(
         api_key=current_app.config["OPENAI_API_KEY"],
-        model=normalize_realtime_settings(character.get("realtime_settings")).get("text_chat_model")
+        model=model or normalize_realtime_settings(character.get("realtime_settings")).get("text_chat_model")
         or current_app.config["OPENAI_CHAT_MODEL"],
         messages=[
             {"role": "system", "content": system_prompt},
@@ -2741,6 +2742,58 @@ def admin_heroes():
         "runtime_diagnostics": _build_runtime_diagnostics(heroes),
     }
     return render_template("heroes.html", initial_state=json.dumps(context, ensure_ascii=False), admin_section="heroes")
+
+
+@main_bp.route("/admin/chat-bots", methods=["GET", "POST"])
+@_admin_required(view_mode="html")
+def admin_chat_bots():
+    settings = db.session.get(MaxBotSettings, 1)
+    csrf_token = session.get("admin_chat_bots_csrf")
+    if not csrf_token:
+        csrf_token = session["admin_chat_bots_csrf"] = secrets.token_urlsafe(32)
+    error = None
+    status = 200
+    selected_hero = str(settings.hero_id) if settings and settings.hero_id else ""
+    selected_model = (settings.model or "") if settings else ""
+    if request.method == "POST":
+        if not hmac.compare_digest(csrf_token, request.form.get("csrf_token", "")):
+            abort(400)
+        selected_hero = request.form.get("hero_id", "").strip()
+        selected_model = request.form.get("model", "").strip()
+        hero = None
+        if re.fullmatch(r"[1-9][0-9]{0,9}", selected_hero) and int(selected_hero) <= 2147483647:
+            hero = db.session.get(Hero, int(selected_hero))
+        if selected_hero and (not hero or not hero.is_active):
+            error = "Выберите активного персонажа."
+        elif selected_model and (
+            not re.fullmatch(r"[a-zA-Z0-9._:-]{1,200}", selected_model) or not supports_text_chat(selected_model)
+        ):
+            error = "Выберите модель OpenAI для текстового чата."
+        if error:
+            status = 400
+        else:
+            hero_id = hero.id if hero else None
+            model = selected_model or None
+            if settings:
+                settings.hero_id, settings.model = hero_id, model
+            else:
+                db.session.add(MaxBotSettings(id=1, hero_id=hero_id, model=model))
+            try:
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()
+                settings = db.session.get(MaxBotSettings, 1)
+                if settings is None:
+                    raise
+                settings.hero_id, settings.model = hero_id, model
+                db.session.commit()
+            return redirect(url_for("main.admin_chat_bots", saved=1))
+    return render_template(
+        "admin_chat_bots.html", admin_section="chat_bots",
+        heroes=Hero.query.filter_by(is_active=True).order_by(Hero.sort_order, Hero.id).all(),
+        selected_hero=selected_hero, selected_model=selected_model,
+        csrf_token=csrf_token, saved=request.args.get("saved") == "1", error=error,
+    ), status
 
 
 @main_bp.get("/admin/pricing-plans")
