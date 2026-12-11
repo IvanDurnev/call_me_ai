@@ -125,7 +125,7 @@ class AdminUserSortingTests(unittest.TestCase):
                 self.get_page('?sort=subscription_status')
             finally:
                 event.remove(engine,'before_cursor_execute',capture)
-        self.assertLessEqual(len(statements),7)
+        self.assertLessEqual(len(statements),8)
         self.assertFalse(any(s.lstrip().upper().startswith(('UPDATE','INSERT','DELETE')) for s in statements))
         call_queries=[s for s in statements if 'FROM call_session' in s]
         self.assertTrue(call_queries)

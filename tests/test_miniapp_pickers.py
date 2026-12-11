@@ -18,6 +18,7 @@ from app.max_miniapp_session import MAX_SESSION_COOKIE
 from app.routes import main_bp
 from app.extensions import db
 from app.models import AppUser, CallSession, Hero, PricingPlan, SubscriptionPurchase
+from app.services.call_balance_notices import call_balance
 
 
 class MiniappPickerVisibilityTests(unittest.TestCase):
@@ -112,6 +113,41 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
         account = self.client.get("/account?plans=1").text
         self.assertIn('data-open-on-load="true"', account)
         self.assertIn("Перейти к оплате", account)
+
+    def test_trial_allowance_in_admin_applies_to_subsequent_registrations(self):
+        path = "/admin/pricing-plans"
+        self.assertEqual(self.client.get(path).status_code, 302)
+        with patch("app.routes._current_admin", return_value=True):
+            page = self.client.get(path)
+            self.assertIn("Минуты после регистрации", page.text)
+            with self.client.session_transaction() as state:
+                token = state["admin_trial_settings_csrf"]
+            self.assertEqual(self.client.post(path, data={"trial_minutes": 5}).status_code, 400)
+            self.assertEqual(self.client.post(path, data={"csrf_token": token, "trial_minutes": -1}).status_code, 400)
+            response = self.client.post(path, data={"csrf_token": token, "trial_minutes": 5}, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Лимит сохранён.", response.text)
+        self.assertIn("5 мин. звонков после регистрации", self.client.get("/register").text)
+
+        with self.app.app_context():
+            earlier = db.session.get(AppUser, 7)
+            later = AppUser(email="later@example.test", name="Later", phone="")
+            db.session.add(later)
+            db.session.commit()
+            self.assertEqual(call_balance(earlier)["trial_remaining_seconds"], 60)
+            self.assertEqual(call_balance(later)["trial_remaining_seconds"], 300)
+            later_id = later.id
+
+        with patch("app.routes._current_admin", return_value=True):
+            response = self.client.post(path, data={"csrf_token": token, "trial_minutes": 0})
+            self.assertEqual(response.status_code, 302)
+        self.assertIn("Создайте аккаунт", self.client.get("/register").text)
+        with self.app.app_context():
+            latest = AppUser(email="latest@example.test", name="Latest", phone="")
+            db.session.add(latest)
+            db.session.commit()
+            self.assertEqual(call_balance(latest)["trial_remaining_seconds"], 0)
+            self.assertEqual(call_balance(db.session.get(AppUser, later_id))["trial_remaining_seconds"], 300)
 
     def test_telegram_visibility_only_hides_the_character_in_telegram(self):
         self._create_max_heroes()

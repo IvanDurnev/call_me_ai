@@ -25,6 +25,21 @@
 
           <div class="heroes-layout tariffs-layout">
             <aside class="heroes-sidebar">
+              <form class="hero-create-card" method="post">
+                <div class="hero-section-head">
+                  <h3>Пробное время</h3>
+                  <p>Лимит для новых аккаунтов. Укажите 0, чтобы отключить пробные звонки.</p>
+                </div>
+                <input type="hidden" name="csrf_token" value="{{ trial_csrf_token }}">
+                <label class="hero-field">
+                  <span>Минуты после регистрации</span>
+                  <input name="trial_minutes" type="number" min="0" max="{{ max_trial_minutes }}" step="1" value="{{ trial_minutes }}" required>
+                </label>
+                {% if trial_error %}<p role="alert">{{ trial_error }}</p>
+                {% elif trial_saved %}<p role="status">Лимит сохранён.</p>{% endif %}
+                <button class="call-btn call-btn-primary" type="submit">Сохранить</button>
+              </form>
+
               <form class="hero-create-card" id="plan-create-form">
                 <div class="hero-section-head">
                   <h3>Новый тариф</h3>

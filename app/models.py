@@ -51,6 +51,12 @@ class TrialMinuteGrant(db.Model):
     granted_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+class TrialMinuteDefault(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    minutes = db.Column(db.Integer, db.CheckConstraint("minutes >= 0"), nullable=False)
+    effective_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
 class EmailCode(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     failed_attempts = db.Column(db.Integer, nullable=False, default=0, server_default="0")

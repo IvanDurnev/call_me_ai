@@ -6,7 +6,23 @@ import math
 from sqlalchemy import or_
 
 from ..extensions import db
-from ..models import AppUser, CallSession, PricingPlan, SubscriptionPurchase, TrialMinuteGrant
+from ..models import AppUser, CallSession, PricingPlan, SubscriptionPurchase, TrialMinuteDefault, TrialMinuteGrant
+
+
+def trial_minute_defaults():
+    return TrialMinuteDefault.query.order_by(TrialMinuteDefault.effective_at.desc(), TrialMinuteDefault.id.desc())
+
+
+def initial_trial_minutes(fallback: int, *, at: datetime | None = None,
+                          defaults: list[TrialMinuteDefault] | None = None) -> int:
+    if defaults is None:
+        query = trial_minute_defaults()
+        if at is not None:
+            query = query.filter(TrialMinuteDefault.effective_at <= at)
+        default = query.first()
+    else:
+        default = next((entry for entry in defaults if at is None or entry.effective_at <= at), None)
+    return default.minutes if default else max(0, int(fallback))
 
 
 def list_call_usage(user_ids: list[int]):
@@ -95,6 +111,7 @@ def build_user_access_state(
     purchases: list[SubscriptionPurchase] | None = None,
     calls: list | None = None,
     trial_grants: list[TrialMinuteGrant] | None = None,
+    trial_defaults: list[TrialMinuteDefault] | None = None,
     plan_cache: dict[str, PricingPlan | None] | None = None,
     now: datetime | None = None,
 ) -> dict:
@@ -143,7 +160,9 @@ def build_user_access_state(
                 }
             )
 
-    trial_remaining_seconds = max(0, int(trial_minutes_limit)) * 60
+    trial_remaining_seconds = initial_trial_minutes(
+        trial_minutes_limit, at=user.created_at, defaults=trial_defaults,
+    ) * 60
     trial_total_minutes = trial_remaining_seconds // 60
     pending_grants = sorted(
         (grant for grant in trial_grants if grant.granted_at <= now),

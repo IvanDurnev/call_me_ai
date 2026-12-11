@@ -113,8 +113,9 @@ The Telegram chatbot has its own responder settings and text conversation contex
 Run `venv/bin/python -m scripts.prepare_telegram_bot_chat_schema` before reloading
 the web workers and restarting `call_me_ai_telegram_polling`.
 
-Per-account trial minute grants use a separate table. Before reloading the web
-workers on an existing installation, run
+Per-account trial minute grants and the registration allowance configured in
+the admin panel use separate tables. Before reloading the web workers on an
+existing installation, run
 `venv/bin/python -m scripts.prepare_trial_minute_grant_schema`.
 
 ## Games subdomains (2026-11-06)

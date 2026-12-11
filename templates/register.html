@@ -12,7 +12,7 @@
         <div class="phone-screen account-screen">
           <div class="voices-header">
             <p class="eyebrow">Регистрация</p>
-            <h1>{% if trial_calls_limit %}1 минута звонков после регистрации{% else %}Создайте аккаунт{% endif %}</h1>
+            <h1>{% if trial_calls_limit == 1 %}1 минута звонков после регистрации{% elif trial_calls_limit %}{{ trial_calls_limit }} мин. звонков после регистрации{% else %}Создайте аккаунт{% endif %}</h1>
           </div>
 
           <form class="hero-form account-form" method="post">

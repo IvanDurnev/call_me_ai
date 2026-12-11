@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import datetime
 
 from ..models import AppUser, PricingPlan, SubscriptionPurchase, TrialMinuteGrant
-from .billing import build_user_access_state, list_call_usage
+from .billing import build_user_access_state, list_call_usage, trial_minute_defaults
 
 
 def build_admin_user_summaries(users: list[AppUser], *, trial_minutes_limit: int) -> dict[int, dict]:
@@ -26,6 +26,7 @@ def build_admin_user_summaries(users: list[AppUser], *, trial_minutes_limit: int
     for grant in TrialMinuteGrant.query.filter(TrialMinuteGrant.app_user_id.in_(user_ids)):
         trial_grants_by_user[grant.app_user_id].append(grant)
     plans = {plan.code: plan for plan in PricingPlan.query.all()}
+    trial_defaults = trial_minute_defaults().all()
     now = datetime.utcnow()
     summaries = {}
     for user in users:
@@ -33,7 +34,8 @@ def build_admin_user_summaries(users: list[AppUser], *, trial_minutes_limit: int
         paid = [purchase for purchase in all_purchases if purchase.status == 'paid']
         state = build_user_access_state(
             user, trial_minutes_limit=trial_minutes_limit, purchases=paid,
-            calls=calls_by_user[user.id], trial_grants=trial_grants_by_user[user.id], plan_cache=plans, now=now,
+            calls=calls_by_user[user.id], trial_grants=trial_grants_by_user[user.id],
+            trial_defaults=trial_defaults, plan_cache=plans, now=now,
         )
         current = state['current_subscription']
         if current:

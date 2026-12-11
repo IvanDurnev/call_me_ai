@@ -45,11 +45,12 @@ from .extensions import db
 from .max_miniapp_session import clear_max_miniapp_session, current_max_miniapp_user, set_max_miniapp_session
 from .messenger_links import CONNECT_ACCOUNT_LABEL, build_bot_start_url, build_connect_account_url, max_connect_account_button
 from .services.admin_users import build_admin_user_summaries
+from .services.billing import initial_trial_minutes
 from .services.bot_chat import BOT_LABELS, BOT_SETTINGS
 from .services.call_balance_notices import call_balance, lock_call_account, record_exhausted_balance
 from .services.email_auth import MESSENGER_LINK_PURPOSE, consume_messenger_link_code, issue_messenger_registration_code
 from .services.openai_models import list_openai_models, supports_text_chat
-from .models import AdminUser, AppUser, CallSession, CorporatePage, ChatMessage, ChatOperation, Hero, MobileAuthToken, PricingPlan, SubscriptionPurchase
+from .models import AdminUser, AppUser, CallSession, CorporatePage, ChatMessage, ChatOperation, Hero, MobileAuthToken, PricingPlan, SubscriptionPurchase, TrialMinuteDefault
 from .services import (
     build_user_access_state,
     build_voice_library_payload,
@@ -85,6 +86,7 @@ APP_USER_SESSION_KEY = "app_user_id"
 ACCOUNT_CHANNEL_CSRF_KEY = "account_channel_csrf"
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 PRICING_PLAN_KINDS = {"call_package", "unlimited"}
+MAX_TRIAL_MINUTES = (2**31 - 1) // 60_000
 EMAIL_SPAM_HINT = "Если не видите письмо во входящих, проверьте папку СПАМ."
 LEGAL_BUSINESS_DETAILS = {
     "business_name": "ИП Дурнев И.В.",
@@ -2146,7 +2148,7 @@ def register():
                 return redirect(url_for("main.verify_email", email=user.email, purpose="verify_email", next=next_url))
 
     return render_template("register.html", error=error, form_data=form_data, next_url=next_url, current_user=None,
-                           trial_calls_limit=_trial_calls_limit())
+                           trial_calls_limit=initial_trial_minutes(_trial_calls_limit()))
 
 
 @main_bp.route("/login", methods=["GET", "POST"])
@@ -2913,9 +2915,26 @@ def admin_chat_bots():
     ), 400 if errors else 200
 
 
-@main_bp.get("/admin/pricing-plans")
+@main_bp.route("/admin/pricing-plans", methods=["GET", "POST"])
 @_admin_required(view_mode="html")
 def admin_pricing_plans():
+    csrf_token = session.get("admin_trial_settings_csrf")
+    if not csrf_token:
+        csrf_token = session["admin_trial_settings_csrf"] = secrets.token_urlsafe(32)
+    trial_minutes = initial_trial_minutes(_trial_calls_limit())
+    error = None
+    if request.method == "POST":
+        if not hmac.compare_digest(csrf_token.encode(), request.form.get("csrf_token", "").encode()):
+            abort(400)
+        raw_minutes = request.form.get("trial_minutes", "").strip()
+        if not re.fullmatch(r"[0-9]{1,5}", raw_minutes) or int(raw_minutes) > MAX_TRIAL_MINUTES:
+            error = f"Укажите целое число от 0 до {MAX_TRIAL_MINUTES}."
+        else:
+            new_minutes = int(raw_minutes)
+            if new_minutes != trial_minutes:
+                db.session.add(TrialMinuteDefault(minutes=new_minutes))
+                db.session.commit()
+            return redirect(url_for("main.admin_pricing_plans", trial_saved=1))
     context = {
         "pricing_plans": [_serialize_pricing_plan(plan) for plan in _list_pricing_plans(include_inactive=True)],
         "pricing_plan_kind_options": _pricing_plan_kind_options(),
@@ -2926,7 +2945,11 @@ def admin_pricing_plans():
         "noise_reduction_options": [],
         "elevenlabs_turn_eagerness_options": [],
     }
-    return render_template("pricing_plans.html", initial_state=json.dumps(context, ensure_ascii=False), admin_section="pricing_plans")
+    return render_template(
+        "pricing_plans.html", initial_state=json.dumps(context, ensure_ascii=False), admin_section="pricing_plans",
+        trial_minutes=trial_minutes, max_trial_minutes=MAX_TRIAL_MINUTES, trial_csrf_token=csrf_token,
+        trial_error=error, trial_saved=request.args.get("trial_saved") == "1",
+    ), 400 if error else 200
 
 
 @main_bp.get("/admin/users")
