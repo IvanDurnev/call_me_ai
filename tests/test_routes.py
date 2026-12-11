@@ -25,7 +25,8 @@ from app.routes import (
     main_bp,
 )
 from app.services.recurring import process_due_recurring_purchases
-from app.services.call_balance_notices import process_call_balance_notices
+from app.services.call_balance_notices import call_balance, process_call_balance_notices
+from app.models import TrialMinuteGrant
 
 
 class RedirectRoutesTests(unittest.TestCase):
@@ -1444,6 +1445,31 @@ class CallSessionRoutesTests(unittest.TestCase):
             process_call_balance_notices()
             self.assertEqual([tuple(call.args) for call in send.call_args_list],
                              [("telegram", 123, "trial"), ("max", 456, "trial")])
+
+    def test_trial_grant_is_available_only_to_its_account_and_only_for_new_calls(self) -> None:
+        now = datetime.utcnow()
+        with self.app.app_context():
+            user = db.session.get(AppUser, self.user_id)
+            other = AppUser(email="other@example.test", phone="", name="Другой")
+            db.session.add_all([
+                other,
+                TrialMinuteGrant(app_user_id=user.id, reference="support-request", minutes=5, granted_at=now),
+                CallSession(app_user_id=user.id, character_slug="domovenok-kuzya", status="finished",
+                            started_at=now - timedelta(minutes=3), ended_at=now - timedelta(minutes=1)),
+            ])
+            db.session.flush()
+            balance = call_balance(user, now=now)
+            self.assertEqual(balance["trial_remaining_seconds"], 300)
+            self.assertIsNone(balance["current_subscription"])
+            self.assertEqual(call_balance(other, now=now)["trial_remaining_seconds"], 60)
+
+            db.session.add(CallSession(
+                app_user_id=user.id, character_slug="domovenok-kuzya", status="finished",
+                started_at=now + timedelta(seconds=1), ended_at=now + timedelta(seconds=31),
+                meta_json={"call_budget_seconds": 300},
+            ))
+            db.session.flush()
+            self.assertEqual(call_balance(user, now=now + timedelta(seconds=31))["trial_remaining_seconds"], 270)
 
     def test_expired_plan_notifies_only_after_access_ends(self) -> None:
         now = datetime.utcnow()

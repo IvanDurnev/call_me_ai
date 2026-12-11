@@ -30,7 +30,9 @@
               <h2>Пробное время</h2>
               <p class="voice-meta">
                 {% if remaining_trial_seconds %}
-                  Остаток пробного времени: {% if remaining_trial_seconds == 60 %}1 минута{% else %}{{ remaining_trial_seconds }} сек.{% endif %}
+                  Остаток пробного времени:
+                  {% if remaining_trial_seconds >= 60 %}{{ remaining_trial_seconds // 60 }} мин.{% endif %}
+                  {% if remaining_trial_seconds % 60 %}{{ remaining_trial_seconds % 60 }} сек.{% endif %}
                 {% else %}
                   Тестовые минуты исчерпаны.
                 {% endif %}

@@ -43,6 +43,14 @@ class AppUser(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class TrialMinuteGrant(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    app_user_id = db.Column(db.Integer, db.ForeignKey("app_user.id"), nullable=False, index=True)
+    reference = db.Column(db.String(128), nullable=False, unique=True)
+    minutes = db.Column(db.Integer, db.CheckConstraint("minutes > 0"), nullable=False)
+    granted_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
 class EmailCode(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     failed_attempts = db.Column(db.Integer, nullable=False, default=0, server_default="0")

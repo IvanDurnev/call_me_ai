@@ -6,7 +6,7 @@ import math
 from sqlalchemy import or_
 
 from ..extensions import db
-from ..models import AppUser, CallSession, PricingPlan, SubscriptionPurchase
+from ..models import AppUser, CallSession, PricingPlan, SubscriptionPurchase, TrialMinuteGrant
 
 
 def list_call_usage(user_ids: list[int]):
@@ -94,6 +94,7 @@ def build_user_access_state(
     trial_minutes_limit: int,
     purchases: list[SubscriptionPurchase] | None = None,
     calls: list | None = None,
+    trial_grants: list[TrialMinuteGrant] | None = None,
     plan_cache: dict[str, PricingPlan | None] | None = None,
     now: datetime | None = None,
 ) -> dict:
@@ -112,6 +113,7 @@ def build_user_access_state(
     }
     if not user:
         return empty_state
+    now = now or datetime.utcnow()
 
     if purchases is None:
         purchases = (
@@ -121,6 +123,8 @@ def build_user_access_state(
         )
     if calls is None:
         calls = list_call_usage([user.id])
+    if trial_grants is None:
+        trial_grants = TrialMinuteGrant.query.filter_by(app_user_id=user.id).all()
 
     if plan_cache is None:
         plan_cache = {}
@@ -140,6 +144,12 @@ def build_user_access_state(
             )
 
     trial_remaining_seconds = max(0, int(trial_minutes_limit)) * 60
+    trial_total_minutes = trial_remaining_seconds // 60
+    pending_grants = sorted(
+        (grant for grant in trial_grants if grant.granted_at <= now),
+        key=lambda grant: grant.granted_at, reverse=True,
+    )
+    trial_total_minutes += sum(grant.minutes for grant in pending_grants)
     legacy_trial_seconds = 5 * 60
     trial_calls_tried = False
 
@@ -151,6 +161,8 @@ def build_user_access_state(
         if budget is not None:
             elapsed_seconds = min(elapsed_seconds, budget)
         call_started_at = call.started_at or call.ended_at or datetime.utcnow()
+        while pending_grants and pending_grants[-1].granted_at <= call_started_at:
+            trial_remaining_seconds += pending_grants.pop().minutes * 60
         active_unlimited = _find_active_unlimited_bucket(unlimited_buckets, call_started_at)
         if (
             not active_unlimited
@@ -189,14 +201,14 @@ def build_user_access_state(
             bucket["seconds_remaining"] -= consume
             remaining_to_bill -= consume
 
-    now = now or datetime.utcnow()
+    trial_remaining_seconds += sum(grant.minutes * 60 for grant in pending_grants)
     active_unlimited = _find_active_unlimited_bucket(list(reversed(unlimited_buckets)), now)
 
     package_total_minutes = sum(bucket["minutes_total"] for bucket in package_buckets)
     package_remaining_seconds = sum(bucket["seconds_remaining"] for bucket in package_buckets)
     package_remaining_minutes = math.ceil(package_remaining_seconds / 60)
     trial_remaining_minutes = math.ceil(trial_remaining_seconds / 60)
-    trial_used_minutes = max(0, int(trial_minutes_limit) - trial_remaining_minutes)
+    trial_used_minutes = trial_total_minutes - trial_remaining_minutes
     package_used_minutes = max(0, package_total_minutes - package_remaining_minutes)
 
     current_subscription = None
@@ -262,7 +274,7 @@ def build_user_access_state(
             }
 
     return {
-        "trial_total_minutes": max(0, int(trial_minutes_limit)),
+        "trial_total_minutes": trial_total_minutes,
         "trial_remaining_minutes": trial_remaining_minutes,
         "trial_used_minutes": trial_used_minutes,
         "trial_remaining_seconds": math.ceil(trial_remaining_seconds),

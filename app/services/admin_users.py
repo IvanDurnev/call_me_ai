@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 
-from ..models import AppUser, PricingPlan, SubscriptionPurchase
+from ..models import AppUser, PricingPlan, SubscriptionPurchase, TrialMinuteGrant
 from .billing import build_user_access_state, list_call_usage
 
 
@@ -13,6 +13,7 @@ def build_admin_user_summaries(users: list[AppUser], *, trial_minutes_limit: int
     user_ids = [user.id for user in users]
     purchases_by_user = defaultdict(list)
     calls_by_user = defaultdict(list)
+    trial_grants_by_user = defaultdict(list)
     purchases = (
         SubscriptionPurchase.query.filter(SubscriptionPurchase.app_user_id.in_(user_ids))
         .order_by(SubscriptionPurchase.paid_at.asc(), SubscriptionPurchase.created_at.asc(), SubscriptionPurchase.id.asc())
@@ -22,6 +23,8 @@ def build_admin_user_summaries(users: list[AppUser], *, trial_minutes_limit: int
         purchases_by_user[purchase.app_user_id].append(purchase)
     for call in list_call_usage(user_ids):
         calls_by_user[call.app_user_id].append(call)
+    for grant in TrialMinuteGrant.query.filter(TrialMinuteGrant.app_user_id.in_(user_ids)):
+        trial_grants_by_user[grant.app_user_id].append(grant)
     plans = {plan.code: plan for plan in PricingPlan.query.all()}
     now = datetime.utcnow()
     summaries = {}
@@ -30,7 +33,7 @@ def build_admin_user_summaries(users: list[AppUser], *, trial_minutes_limit: int
         paid = [purchase for purchase in all_purchases if purchase.status == 'paid']
         state = build_user_access_state(
             user, trial_minutes_limit=trial_minutes_limit, purchases=paid,
-            calls=calls_by_user[user.id], plan_cache=plans, now=now,
+            calls=calls_by_user[user.id], trial_grants=trial_grants_by_user[user.id], plan_cache=plans, now=now,
         )
         current = state['current_subscription']
         if current:

@@ -1663,7 +1663,10 @@ def _render_index(platform: str):
 def _web_account_summary(state: dict) -> dict:
     trial = max(0, int(state.get("trial_remaining_minutes") or 0))
     trial_seconds = state.get("trial_remaining_seconds", trial * 60)
-    trial_label = f"{trial_seconds} сек." if 0 < trial_seconds < 60 else f"{trial} мин"
+    trial_minutes, trial_remainder = divmod(trial_seconds, 60)
+    trial_label = f"{trial_minutes} мин" if trial_minutes or not trial_remainder else ""
+    if trial_remainder:
+        trial_label = f"{trial_label} {trial_remainder} сек.".strip()
     package = max(0, int(state.get("package_remaining_minutes") or 0))
     subscription = state.get("current_subscription") or {}
     plan_name = str(subscription.get("plan_name") or "").strip()
