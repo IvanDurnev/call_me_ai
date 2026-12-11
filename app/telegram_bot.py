@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import hmac
 import logging
 import threading
 from http import HTTPStatus
@@ -9,10 +10,10 @@ from pathlib import Path
 
 from flask import Blueprint, Response, current_app, request
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
-from .account_linking import link_telegram_account
-from .messenger_links import build_heroes_url, build_picker_url, build_voices_url
+from .account_linking import is_linked_messenger, link_telegram_account
+from .messenger_links import CONNECT_ACCOUNT_LABEL, build_connect_account_url, build_heroes_url, build_picker_url, build_voices_url
 
 
 telegram_bp = Blueprint("telegram", __name__)
@@ -33,6 +34,13 @@ def build_start_keyboard(flask_app) -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def build_connect_keyboard(flask_app) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        text=CONNECT_ACCOUNT_LABEL,
+        web_app=WebAppInfo(url=build_connect_account_url(flask_app, "telegram")),
+    )]])
 
 
 def build_voices_keyboard(flask_app) -> InlineKeyboardMarkup:
@@ -81,13 +89,16 @@ def _acquire_polling_file_lock() -> bool:
 
 
 async def command_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or not update.effective_chat or update.effective_chat.type != "private":
+        return
     flask_app = context.application.bot_data["flask_app"]
     with flask_app.app_context():
         linked_user = link_telegram_account(
             payload=context.args[0] if context.args else None,
-            telegram_user_id=update.effective_user.id if update.effective_user else None,
-            telegram_username=update.effective_user.username if update.effective_user else None,
+            telegram_user_id=update.effective_user.id,
+            telegram_username=update.effective_user.username,
         )
+        connected = bool(linked_user) or is_linked_messenger("telegram", update.effective_user.id)
     if linked_user:
         await update.effective_message.reply_text(
             "Ваш аккаунт подключен к Telegram.\n\nТеперь можно звонить. Открывайте приложение.",
@@ -104,7 +115,20 @@ async def command_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "🎈 Поделиться радостью. Рассказать о первой пятерке, победе в игре или просто хорошем дне.\n\n"
         "🧸 Найти поддержку. Если малышу грустно или одиноко, надежный друг всегда выслушает и подберет нужные слова.\n\n"
         "🌟 Задать важный вопрос. Узнать, как приручить дракона или о чем мечтают звезды.",
-        reply_markup=build_start_keyboard(flask_app),
+        reply_markup=build_start_keyboard(flask_app) if connected else build_connect_keyboard(flask_app),
+    )
+
+
+async def prompt_account_connection(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or update.effective_user.is_bot or not update.effective_message:
+        return
+    flask_app = context.application.bot_data["flask_app"]
+    with flask_app.app_context():
+        if is_linked_messenger("telegram", update.effective_user.id):
+            return
+    await update.effective_message.reply_text(
+        "Подключите бота к своему аккаунту по электронной почте.",
+        reply_markup=build_connect_keyboard(flask_app),
     )
 
 
@@ -130,6 +154,7 @@ def create_telegram_application(flask_app) -> Application:
     application.add_handler(CommandHandler("start", command_start))
     application.add_handler(CommandHandler("heroes", command_heroes))
     application.add_handler(CommandHandler("voices", command_voices))
+    application.add_handler(MessageHandler(filters.ChatType.PRIVATE & ~filters.StatusUpdate.ALL, prompt_account_connection))
     return application
 
 
@@ -160,13 +185,13 @@ async def process_webhook_update(flask_app, update_payload: dict) -> None:
 
 @telegram_bp.post("/webhook")
 def telegram_webhook() -> Response:
-    secret = current_app.config["TG_WEBHOOK_SECRET"]
-    if secret and request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
-        return Response(status=HTTPStatus.FORBIDDEN)
-
-    token = current_app.config["TG_BOT_TOKEN"]
-    if not token:
+    if not current_app.config["TG_BOT_TOKEN"] or current_app.config.get("TG_BOT_MODE") == "polling":
         return Response(status=HTTPStatus.NO_CONTENT)
+    secret = current_app.config["TG_WEBHOOK_SECRET"]
+    if not secret or not hmac.compare_digest(
+        secret.encode(), request.headers.get("X-Telegram-Bot-Api-Secret-Token", "").encode()
+    ):
+        return Response(status=HTTPStatus.FORBIDDEN)
 
     asyncio.run(process_webhook_update(current_app._get_current_object(), request.json))
     return Response(status=HTTPStatus.OK)

@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='max-start-1') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='max-picker.css', v='2') }}">
   </head>
-  <body class="max-start"{% if blocked == 'login' %}
+  <body class="max-start" data-max-connect-account-url="{{ connect_account_url }}"{% if blocked == 'login' %}
     data-max-auth-url="{{ max_auth_url }}" data-max-auth-mode="redirect"
     data-max-next-url="{{ next_url }}" data-max-keep-open="true"
   {% endif %}>
@@ -52,8 +52,6 @@
       {% endif %}
     </main>
     <script src="https://st.max.ru/js/max-web-app.js"></script>
-    {% if blocked == 'login' %}
-      <script src="{{ url_for('static', filename='max-auth.js', v='max-start-1') }}"></script>
-    {% endif %}
+    <script src="{{ url_for('static', filename='max-auth.js', v='max-connect-account-1') }}"></script>
   </body>
 </html>

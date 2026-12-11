@@ -24,8 +24,8 @@ except ImportError:  # pragma: no cover
     else:  # pragma: no cover
         raise
 
-from .account_linking import link_max_account
-from .messenger_links import build_heroes_url, build_voices_url
+from .account_linking import is_linked_messenger, link_max_account
+from .messenger_links import build_heroes_url, build_voices_url, max_connect_account_button
 from .services.max_bot_chat import handle_message
 
 
@@ -91,7 +91,7 @@ class MaxHeaderClient(MaxClient):
             raise MaxAPIError(status, message, payload_data) from exc
 
 
-def _build_start_message(flask_app) -> dict:
+def _build_start_message() -> dict:
     return {
         "text": (
             "✨ Добро пожаловать в «Звонок другу»!\n"
@@ -112,6 +112,14 @@ def _build_linked_account_message() -> dict:
     return {
         "text": "Ваш аккаунт подключен к Max.\nЧтобы позвонить, нажмите кнопку Старт слева внизу.",
         "attachments": [],
+        "link": None,
+    }
+
+
+def _build_connect_account_message(flask_app) -> dict:
+    return {
+        "text": "Подключите бота к своему аккаунту по электронной почте.",
+        "attachments": [max_connect_account_button(flask_app)],
         "link": None,
     }
 
@@ -147,7 +155,8 @@ def _build_voices_message(flask_app) -> dict:
 def _send_to_update_recipient(update, api: MaxClient, body: dict) -> None:
     message = update.get("message") if hasattr(update, "get") else None
     recipient = message.get("recipient") if isinstance(message, dict) else None
-    user_id = recipient.get("user_id") if isinstance(recipient, dict) else None
+    sender = (message.get("sender") or {}) if isinstance(message, dict) else {}
+    user_id = sender.get("user_id")
     chat_id = recipient.get("chat_id") if isinstance(recipient, dict) else None
     reply_mid = None
     if isinstance(message, dict):
@@ -158,11 +167,17 @@ def _send_to_update_recipient(update, api: MaxClient, body: dict) -> None:
     payload = dict(body)
     if reply_mid:
         payload["link"] = {"type": "reply", "mid": reply_mid}
-    api.send_message(user_id=user_id, chat_id=chat_id, body=payload)
+    if chat_id is not None:
+        api.send_message(chat_id=chat_id, body=payload)
+    elif user_id is not None:
+        api.send_message(user_id=user_id, body=payload)
 
 
 def _send_to_chat(chat_id: int, user_id: int | None, api: MaxClient, body: dict) -> None:
-    api.send_message(user_id=user_id, chat_id=chat_id, body=dict(body))
+    if chat_id is not None:
+        api.send_message(chat_id=chat_id, body=dict(body))
+    elif user_id is not None:
+        api.send_message(user_id=user_id, body=dict(body))
 
 
 def _extract_start_payload(update) -> str | None:
@@ -204,15 +219,22 @@ def create_max_bot(flask_app) -> Bot:
 
     @bot.command("start")
     def command_start(update, api: MaxClient) -> None:
+        message = update.get("message") or {}
+        sender = message.get("sender") or {}
+        user_id = sender.get("user_id")
+        if not user_id or sender.get("is_bot") or (message.get("recipient") or {}).get("chat_type") not in (None, "dialog"):
+            return
         with flask_app.app_context():
             linked_user = link_max_account(
                 payload=_extract_start_payload(update),
-                max_user_id=getattr(getattr(update, "user", None), "user_id", None),
+                max_user_id=user_id,
             )
+            connected = bool(linked_user) or is_linked_messenger("max", user_id)
         if linked_user:
             _send_to_update_recipient(update, api, _build_linked_account_message())
             return
-        _send_to_update_recipient(update, api, _build_start_message(flask_app))
+        body = _build_start_message() if connected else _build_connect_account_message(flask_app)
+        _send_to_update_recipient(update, api, body)
 
     @bot.command("heroes")
     def command_heroes(update, api: MaxClient) -> None:
@@ -224,23 +246,39 @@ def create_max_bot(flask_app) -> Bot:
 
     @bot.on_update(UpdateTypes.MESSAGE_CREATED)
     def on_message(update, api: MaxClient) -> None:
+        message = update.get("message") or {}
+        sender = message.get("sender") or {}
+        user_id = sender.get("user_id")
+        if not user_id or sender.get("is_bot") or (message.get("recipient") or {}).get("chat_type") not in (None, "dialog"):
+            return
+        text = str((message.get("body") or {}).get("text") or "").strip().split(" ", 1)[0]
+        if text in {"/start", "/heroes", "/voices"}:
+            return
         with flask_app.app_context():
             try:
-                handle_message(update, api)
+                if is_linked_messenger("max", user_id):
+                    handle_message(update, api)
+                else:
+                    _send_to_update_recipient(update, api, _build_connect_account_message(flask_app))
             except Exception as exc:
                 flask_app.logger.warning("MAX message handler failed (%s)", type(exc).__name__)
 
     @bot.on_update(UpdateTypes.BOT_STARTED)
     def on_bot_started(update, api: MaxClient) -> None:
+        user_id = getattr(update.user, "user_id", None)
+        if not user_id:
+            return
         with flask_app.app_context():
             linked_user = link_max_account(
                 payload=getattr(update, "payload", None),
-                max_user_id=getattr(update.user, "user_id", None),
+                max_user_id=user_id,
             )
+            connected = bool(linked_user) or is_linked_messenger("max", user_id)
         if linked_user:
-            _send_to_chat(update.chat_id, getattr(update.user, "user_id", None), api, _build_linked_account_message())
+            _send_to_chat(update.chat_id, user_id, api, _build_linked_account_message())
             return
-        _send_to_chat(update.chat_id, getattr(update.user, "user_id", None), api, _build_start_message(flask_app))
+        body = _build_start_message() if connected else _build_connect_account_message(flask_app)
+        _send_to_chat(update.chat_id, user_id, api, body)
 
     return bot
 

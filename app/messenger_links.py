@@ -1,12 +1,48 @@
 from __future__ import annotations
 
-from urllib.parse import urljoin
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+
+CONNECT_ACCOUNT_PAYLOAD = "connect_account"
+CONNECT_ACCOUNT_LABEL = "Подключиться к аккаунту"
 
 
 def _get_config_value(flask_app, key: str, default: str = "") -> str:
     if hasattr(flask_app, "config"):
         return flask_app.config.get(key, default)
     return default
+
+
+def build_bot_start_url(flask_app, platform: str, payload: str = "") -> str:
+    if platform == "telegram":
+        link = _get_config_value(flask_app, "TG_BOT_LINK")
+        bot_name = _get_config_value(flask_app, "TG_BOT_NAME").lstrip("@")
+        host = "t.me"
+    else:
+        link = _get_config_value(flask_app, "MAX_BOT_LINK")
+        bot_name = _get_config_value(flask_app, "MAX_BOT_ID").lstrip("@")
+        host = "max.ru"
+    parts = urlsplit(link or (f"https://{host}/{bot_name}" if bot_name else ""))
+    if parts.scheme != "https" or parts.hostname != host or not parts.path.strip("/"):
+        return ""
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query.pop("startapp", None)
+    if payload:
+        query["start"] = payload
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
+
+
+def build_connect_account_url(flask_app, platform: str) -> str:
+    base = _get_config_value(flask_app, "PUBLIC_BASE_URL", "http://127.0.0.1:5000")
+    return f"{base.rstrip('/')}/connect-account/{platform}"
+
+
+def max_connect_account_button(flask_app) -> dict:
+    button = {"type": "open_app", "text": CONNECT_ACCOUNT_LABEL, "payload": CONNECT_ACCOUNT_PAYLOAD}
+    bot_url = build_bot_start_url(flask_app, "max")
+    if bot_url:
+        button["web_app"] = urlsplit(bot_url).path.strip("/")
+    return {"type": "inline_keyboard", "payload": {"buttons": [[button]]}}
 
 
 def build_miniapp_url(flask_app, slug: str, *, platform: str) -> str:

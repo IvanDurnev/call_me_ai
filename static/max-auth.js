@@ -55,4 +55,8 @@ async function bootstrapMaxAuth() {
   }
 }
 
-bootstrapMaxAuth();
+if (maxAuthBody.dataset.maxConnectAccountUrl && window.WebApp?.initDataUnsafe?.start_param === "connect_account") {
+  window.location.replace(maxAuthBody.dataset.maxConnectAccountUrl);
+} else {
+  bootstrapMaxAuth();
+}

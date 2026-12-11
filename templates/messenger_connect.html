@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Подключение аккаунта</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='account-link-1') }}">
+  </head>
+  <body class="miniapp-page account-page" data-connect-channel="{{ channel }}" data-connect-url="{{ connect_api_url }}">
+    <main class="call-shell account-shell">
+      <section class="voice-card">
+        <h1>Подключение аккаунта</h1>
+        <form id="connect-email-form">
+          <label class="hero-field">
+            <span>Электронная почта аккаунта</span>
+            <input id="connect-email" type="email" autocomplete="email" maxlength="255" required>
+          </label>
+          <button class="call-btn call-btn-primary" type="submit">Получить код</button>
+        </form>
+        <form id="connect-code-form" hidden>
+          <label class="hero-field">
+            <span>Пятизначный код из письма</span>
+            <input id="connect-code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                   pattern="[0-9]{5}" maxlength="5" required>
+          </label>
+          <div class="account-channel-row">
+            <button class="call-btn call-btn-primary" type="submit">Подключить</button>
+            <button class="call-btn call-btn-secondary" id="connect-resend" type="button">Отправить код ещё раз</button>
+          </div>
+          <button class="call-btn call-btn-secondary" id="connect-change-email" type="button">Изменить почту</button>
+        </form>
+        <p id="connect-status" class="voice-meta" role="status" aria-live="polite"></p>
+        <div id="connect-done" hidden><button class="call-btn call-btn-primary" id="connect-close" type="button">Закрыть</button></div>
+      </section>
+    </main>
+    {% if channel == 'max' %}
+      <script src="https://st.max.ru/js/max-web-app.js"></script>
+    {% else %}
+      <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    {% endif %}
+    <script src="{{ url_for('static', filename='messenger-connect.js', v='1') }}"></script>
+  </body>
+</html>

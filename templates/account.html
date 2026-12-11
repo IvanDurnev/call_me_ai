@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Личный кабинет</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='account-unlink-1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='account-link-1') }}">
   </head>
   <body
     class="miniapp-page account-page"
@@ -51,10 +51,11 @@
                       не подключён
                     {% endif %}
                   </p>
-                  {% if linked %}
-                    <form method="post" action="{{ url_for('main.account_unlink_channel', channel=channel) }}">
+                  {% if linked or channel_links[channel] %}
+                    {% set label_action = 'Отвязать' if linked else 'Привязать' %}
+                    <form method="post" action="{{ url_for('main.account_update_channel', channel=channel, action='unlink' if linked else 'link') }}">
                       <input type="hidden" name="csrf_token" value="{{ channel_csrf }}">
-                      <button class="call-btn call-btn-secondary account-channel-unlink" type="submit" aria-label="Отвязать {{ label }}">Отвязать</button>
+                      <button class="call-btn call-btn-secondary account-channel-unlink" type="submit" aria-label="{{ label_action }} {{ label }}">{{ label_action }}</button>
                     </form>
                   {% endif %}
                 </div>

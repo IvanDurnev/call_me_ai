@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from werkzeug.utils import secure_filename
 
 from .services.chat_sync import begin_operation, retry_operation, merge_legacy_messages, ChatBusyError
-from .account_linking import build_link_payload, link_max_account, link_telegram_account, unlink_account
+from .account_linking import attach_messenger, build_link_payload, issue_messenger_link, link_max_account, link_telegram_account, unlink_account
 from .characters import (
     build_realtime_session_config,
     build_corporate_call_instructions,
@@ -41,7 +41,9 @@ from .characters import (
 )
 from .call_failures import BUSY_CODE, BUSY_MESSAGE, is_quota_error, mark_unconnected_failed
 from .extensions import db
+from .messenger_links import CONNECT_ACCOUNT_LABEL, build_bot_start_url, build_connect_account_url, max_connect_account_button
 from .services.admin_users import build_admin_user_summaries
+from .services.email_auth import MESSENGER_LINK_PURPOSE
 from .services.openai_models import list_openai_models, supports_text_chat
 from .models import AdminUser, AppUser, CallSession, CorporatePage, ChatMessage, ChatOperation, Hero, MaxBotSettings, MobileAuthToken, PricingPlan, SubscriptionPurchase
 from .services import (
@@ -880,102 +882,39 @@ def _validate_telegram_init_data(init_data: str) -> dict:
     return parsed
 
 
-def _send_max_registration_message(max_user_id: int | None) -> None:
-    if not max_user_id:
-        return
-
-    token = (current_app.config.get("MAX_BOT_TOKEN") or "").strip()
-    if not token:
-        return
-
-    site_url = current_app.config["PUBLIC_BASE_URL"].rstrip("/")
-    auth_url = f"{site_url}{url_for('main.login_email')}"
-    message = f"Для продолжения нужно зарегистрироваться или войти на сайте {auth_url}"
-    url = f"https://platform-api.max.ru/messages?user_id={int(max_user_id)}"
-    payload = json.dumps(
-        {
-            "text": message,
-            "attachments": [
-                {
-                    "type": "inline_keyboard",
-                    "payload": {
-                        "buttons": [
-                            [
-                                {
-                                    "type": "link",
-                                    "text": "Войти или зарегистрироваться",
-                                    "url": auth_url,
-                                }
-                            ]
-                        ]
-                    },
-                }
-            ],
-            "link": None,
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
-    req = Request(
-        url=url,
-        data=payload,
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "Authorization": token,
-            "User-Agent": "call-me-ai/1.0",
-        },
-        method="POST",
-    )
+def _send_messenger_notice(channel: str, messenger_id: int, *, linked: bool = False) -> bool:
+    text = "Бот успешно привязан к вашему аккаунту." if linked else "Подключите бота к своему аккаунту по электронной почте."
     try:
-        with urlopen(req, timeout=10):
-            return
-    except Exception:
-        return
+        if channel == "max":
+            from .max_bot import MaxHeaderClient
 
-
-def _send_telegram_registration_message(telegram_user_id: int | None) -> None:
-    if not telegram_user_id:
-        return
-
-    token = (current_app.config.get("TG_BOT_TOKEN") or "").strip()
-    if not token:
-        return
-
-    site_url = current_app.config["PUBLIC_BASE_URL"].rstrip("/")
-    auth_url = f"{site_url}{url_for('main.login_email')}"
-    payload = json.dumps(
-        {
-            "chat_id": int(telegram_user_id),
-            "text": "Сначала зарегистрируйтесь, пожалуйста. И после регистрации нажмите кнопку Телеграм на главной странице сайта.",
-            "disable_web_page_preview": True,
-            "reply_markup": {
-                "inline_keyboard": [
-                    [
-                        {
-                            "text": "Войти или зарегистрироваться",
-                            "url": auth_url,
-                        }
-                    ]
-                ]
-            },
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
-    req = Request(
-        url=f"https://api.telegram.org/bot{token}/sendMessage",
-        data=payload,
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "User-Agent": "call-me-ai/1.0",
-        },
-        method="POST",
-    )
-    try:
-        with urlopen(req, timeout=10):
-            return
-    except Exception:
-        return
+            token = current_app.config.get("MAX_BOT_TOKEN")
+            if not token:
+                return False
+            attachments = [] if linked else [max_connect_account_button(current_app)]
+            MaxHeaderClient(access_token=token, timeout=8).send_message(
+                user_id=messenger_id, body={"text": text, "attachments": attachments, "link": None},
+            )
+        else:
+            token = current_app.config.get("TG_BOT_TOKEN")
+            if not token:
+                return False
+            payload = {"chat_id": messenger_id, "text": text}
+            if not linked:
+                payload["reply_markup"] = {"inline_keyboard": [[{
+                    "text": CONNECT_ACCOUNT_LABEL,
+                    "web_app": {"url": build_connect_account_url(current_app, channel)},
+                }]]}
+            req = Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with urlopen(req, timeout=8):
+                pass
+    except Exception as exc:
+        current_app.logger.warning("Messenger linking notification failed (%s)", type(exc).__name__)
+        return False
+    return True
 
 
 def _app_user_access_state(user: AppUser | None) -> dict:
@@ -1587,6 +1526,7 @@ def max_index():
     return render_template(
         "max_picker.html", characters=characters, blocked=blocked, action_url=action_url,
         max_auth_url=url_for("main.max_miniapp_auth"), next_url=next_url,
+        connect_account_url=url_for("main.messenger_connect_page", channel="max"),
     ), 200, {"Cache-Control": "no-store"}
 
 
@@ -1942,7 +1882,7 @@ def max_miniapp_auth():
     user = _find_app_user_by_max_user_id(max_user_id)
 
     if not user:
-        _send_max_registration_message(max_user_id)
+        _send_messenger_notice("max", max_user_id)
         return jsonify(
             {
                 "ok": False,
@@ -1991,7 +1931,7 @@ def telegram_miniapp_auth():
     user = _find_app_user_by_telegram_user_id(telegram_user_id)
 
     if not user:
-        _send_telegram_registration_message(telegram_user_id)
+        _send_messenger_notice("telegram", telegram_user_id)
         return jsonify(
             {
                 "ok": False,
@@ -2012,6 +1952,75 @@ def telegram_miniapp_auth():
             "close_app": False,
         }
     )
+
+
+@main_bp.get("/connect-account/<any(telegram,max):channel>")
+def messenger_connect_page(channel: str):
+    return render_template(
+        "messenger_connect.html",
+        channel=channel,
+        connect_api_url=url_for("main.messenger_connect_api", channel=channel),
+    ), 200, {"Cache-Control": "no-store"}
+
+
+@main_bp.post("/api/connect-account/<any(telegram,max):channel>")
+def messenger_connect_api(channel: str):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "Некорректный запрос."}), 400
+    validator = _validate_telegram_init_data if channel == "telegram" else _validate_max_init_data
+    try:
+        launch = validator(str(payload.get("init_data") or ""))
+        sender = launch["user"]
+        messenger_id = sender["id"]
+        auth_age = time.time() - int(launch["auth_date"])
+        if type(messenger_id) is not int or not 0 < messenger_id < 2**63 or not -60 <= auth_age <= 3600:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError):
+        return jsonify({"ok": False, "error": "Откройте подключение заново из бота."}), 401
+
+    email = str(payload.get("email") or "").strip().lower()
+    action = payload.get("action")
+    if len(email) > 255 or not _is_valid_email(email):
+        return jsonify({"ok": False, "error": "Введите корректную электронную почту."}), 400
+    scope = f"{channel}:{messenger_id}"
+    if action == "send":
+        user = _find_app_user_by_email(email)
+        if not user:
+            return jsonify({"ok": False, "error": "Аккаунт с такой почтой не найден. Зарегистрируйтесь на сайте."}), 404
+        try:
+            issue_email_code(user=user, purpose=MESSENGER_LINK_PURPOSE, scope=scope)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 429 if _is_resend_wait_error(str(exc)) else 400
+        except Exception as exc:
+            current_app.logger.warning("Messenger linking email failed (%s)", type(exc).__name__)
+            return jsonify({"ok": False, "error": "Не удалось отправить письмо. Попробуйте позже."}), 503
+        return jsonify({"ok": True})
+
+    code = str(payload.get("code") or "").strip()
+    if action != "verify" or not re.fullmatch(r"[0-9]{5}", code):
+        return jsonify({"ok": False, "error": "Введите пятизначный код из письма."}), 400
+    try:
+        user = verify_email_code(email=email, code=code, purpose=MESSENGER_LINK_PURPOSE, scope=scope, commit=False)
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    try:
+        attach_messenger(user, channel, messenger_id, str(sender.get("username") or ""))
+        if not user.email_verified:
+            user.email_verified = True
+            user.email_verified_at = datetime.utcnow()
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify({"ok": False, "error": str(exc)}), 409
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"ok": False, "error": "Этот профиль мессенджера уже привязан к другому аккаунту."}), 409
+
+    _login_app_user(user)
+    notified = _send_messenger_notice(channel, messenger_id, linked=True)
+    return jsonify({"ok": True, "notified": notified})
 
 
 @main_bp.route("/register", methods=["GET", "POST"])
@@ -2435,11 +2444,12 @@ def account():
         ),
         pricing_plans=pricing_plans,
         channel_csrf=channel_csrf,
+        channel_links={channel: build_bot_start_url(current_app, channel) for channel in ("telegram", "max")},
     ), 200, {"Cache-Control": "no-store"}
 
 
-@main_bp.post("/account/channels/<any(telegram,max):channel>/unlink")
-def account_unlink_channel(channel: str):
+@main_bp.post("/account/channels/<any(telegram,max):channel>/<any(link,unlink):action>")
+def account_update_channel(channel: str, action: str):
     user = _current_app_user()
     account_url = url_for("main.account")
     if not user:
@@ -2449,7 +2459,14 @@ def account_unlink_channel(channel: str):
     csrf_token = session.get(ACCOUNT_CHANNEL_CSRF_KEY, "")
     if not csrf_token or not hmac.compare_digest(csrf_token.encode(), request.form.get("csrf_token", "").encode()):
         abort(400)
-    unlink_account(user, channel)
+    if action == "link":
+        if not build_bot_start_url(current_app, channel):
+            abort(503)
+        payload = issue_messenger_link(user, channel)
+        if payload:
+            return redirect(build_bot_start_url(current_app, channel, payload), code=303)
+    else:
+        unlink_account(user, channel)
     return redirect(url_for("main.account", _anchor="account-connections"), code=303)
 
 

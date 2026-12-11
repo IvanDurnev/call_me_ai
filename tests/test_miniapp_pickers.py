@@ -263,6 +263,8 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
             self.assertNotEqual(telegram_link, old_link)
             self.assertIsNone(link_telegram_account(payload=old_link, telegram_user_id=101, telegram_username="telegram_name"))
             self.assertIsNotNone(link_telegram_account(payload=telegram_link, telegram_user_id=101, telegram_username="telegram_name"))
+            telegram_link_after_use = build_link_payload(db.session.get(AppUser, 7), "telegram")
+            self.assertNotEqual(telegram_link_after_use, telegram_link)
 
         response = self.client.post("/account/channels/max/unlink", data={"csrf_token": csrf}, follow_redirects=True)
         self.assertIn('aria-label="Отвязать Telegram"', response.text)
@@ -271,7 +273,7 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
             user = db.session.get(AppUser, 7)
             self.assertIsNone(user.max_user_id)
             self.assertEqual(user.telegram_user_id, 101)
-            self.assertEqual(build_link_payload(user, "telegram"), telegram_link)
+            self.assertEqual(build_link_payload(user, "telegram"), telegram_link_after_use)
             max_link = build_link_payload(user, "max")
             self.assertIsNone(link_max_account(payload=old_link, max_user_id=201))
             self.assertIsNotNone(link_max_account(payload=max_link, max_user_id=201))

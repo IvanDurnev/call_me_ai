@@ -9,7 +9,7 @@ from flask import Flask
 
 from app.extensions import db
 from app.max_bot import create_max_bot, max_bp
-from app.models import AdminUser, Hero, MaxBotSettings, MaxBotTurn
+from app.models import AdminUser, AppUser, Hero, MaxBotSettings, MaxBotTurn
 from app.routes import main_bp
 from app.services.max_bot_media import MediaUnavailable, _download, prepare_user_message
 
@@ -34,6 +34,8 @@ class MaxBotChatTests(unittest.TestCase):
                 Hero(id=11, slug="first", name="Первый"),
                 Hero(id=12, slug="second", name="Второй"),
                 Hero(id=13, slug="inactive", name="Скрытый", is_active=False),
+                AppUser(name="Первый", email="max7@example.test", phone="", max_user_id=7),
+                AppUser(name="Второй", email="max8@example.test", phone="", max_user_id=8),
             ])
             db.session.commit()
 
@@ -105,10 +107,12 @@ class MaxBotChatTests(unittest.TestCase):
         with patch("app.max_bot.MaxHeaderClient", return_value=Mock()) as client:
             bot = create_max_bot(self.app)
             bot.handle_update(self._message("disabled", "Привет"))
-            bot.handle_update(self._message("start", "/start"))
+            bot.handle_update(self._message("start", "/start", sender=9))
             self._select_hero()
             bot.handle_update(self._message("group", "Привет", chat_type="chat"))
             self.assertEqual(client.return_value.send_message.call_count, 1)
+            prompt = client.return_value.send_message.call_args.kwargs["body"]
+            self.assertEqual(prompt["attachments"][0]["payload"]["buttons"][0][0]["type"], "open_app")
             generate.assert_not_called()
         self.assertEqual(self.client.post("/max/webhook", json=self._message("forged", "Привет")).status_code, 403)
         self.app.config["MAX_BOT_MODE"] = "polling"

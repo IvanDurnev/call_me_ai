@@ -104,6 +104,10 @@ Unlinking Telegram and MAX revokes the existing linking URL for that channel.
 On an existing production database, run
 `APP_ENABLE_RECURRING_WORKER=false venv/bin/python -m scripts.prepare_messenger_link_schema`
 before reloading the web workers and restarting both messenger polling services.
+The bots' account-connection screens use the existing email delivery settings.
+The MAX mini-app entry URL must open `/max/miniapp` so it can route
+`connect_account` launches to the email form. Set `TG_WEBHOOK_SECRET` when
+using Telegram webhooks and register the same secret with Telegram.
 
 ## Games subdomains (2026-11-06)
 
