@@ -98,6 +98,64 @@ class MessengerConnectionTests(unittest.TestCase):
                 entry = EmailCode.query.order_by(EmailCode.id.desc()).first()
                 self.assertEqual(entry.failed_attempts, 0)
 
+    @patch("app.routes._send_messenger_notice", return_value=True)
+    @patch("app.services.email_auth.send_email_code")
+    def test_new_email_creates_and_links_an_account_only_after_code_and_consent(self, send_email, notify):
+        for channel in ("telegram", "max"):
+            email = f"new-{channel}@example.test"
+            path = f"/api/connect-account/{channel}"
+            data = {"email": email, "init_data": self.signed_init_data(channel)}
+            sent = self.client.post(path, json={**data, "action": "send"})
+            self.assertEqual(sent.json, {"ok": True, "registration_required": True})
+            code = send_email.call_args.kwargs["code"]
+            self.assertRegex(code, r"^[0-9]{5}$")
+            self.assertEqual(send_email.call_args.kwargs["email"], email)
+            verify = {**data, "action": "verify", "code": code}
+            with self.app.app_context():
+                self.assertIsNone(AppUser.query.filter_by(email=email).first())
+                self.assertIsNone(EmailCode.query.filter_by(email=email).one().app_user_id)
+
+            wrong_code = f"{(int(code) + 1) % 100000:05d}"
+            self.assertEqual(self.client.post(path, json={**verify, "code": wrong_code, "consent_to_personal_data": True}).status_code, 400)
+            without_consent = self.client.post(path, json=verify)
+            self.assertEqual(without_consent.status_code, 400)
+            self.assertTrue(without_consent.json["registration_required"])
+            with self.app.app_context():
+                self.assertIsNone(AppUser.query.filter_by(email=email).first())
+                self.assertIsNone(EmailCode.query.filter_by(email=email).one().consumed_at)
+
+            confirmed = self.client.post(path, json={**verify, "consent_to_personal_data": True})
+            self.assertEqual(confirmed.json, {"ok": True, "notified": True})
+            notify.assert_called_with(channel, 7, linked=True)
+            self.assertEqual(self.client.post(path, json={**verify, "consent_to_personal_data": True}).status_code, 400)
+            with self.app.app_context():
+                user = AppUser.query.filter_by(email=email).one()
+                self.assertTrue(user.email_verified)
+                self.assertTrue(user.consent_to_personal_data)
+                self.assertEqual(getattr(user, f"{channel}_user_id"), 7)
+                self.assertEqual(EmailCode.query.filter_by(email=email).one().app_user_id, user.id)
+
+    @patch("app.routes._send_messenger_notice")
+    @patch("app.services.email_auth.send_email_code")
+    def test_existing_messenger_link_does_not_leave_an_extra_account(self, send_email, notify):
+        with self.app.app_context():
+            db.session.get(AppUser, 1).max_user_id = 7
+            db.session.commit()
+        email = "other@example.test"
+        data = {"email": email, "init_data": self.signed_init_data("max")}
+        path = "/api/connect-account/max"
+        self.assertEqual(self.client.post(path, json={**data, "action": "send"}).status_code, 200)
+        code = send_email.call_args.kwargs["code"]
+        response = self.client.post(path, json={
+            **data, "action": "verify", "code": code, "consent_to_personal_data": True,
+        })
+        self.assertEqual(response.status_code, 409)
+        with self.app.app_context():
+            self.assertIsNone(AppUser.query.filter_by(email=email).first())
+            self.assertIsNone(EmailCode.query.filter_by(email=email).one().consumed_at)
+            self.assertEqual(db.session.get(AppUser, 1).max_user_id, 7)
+        notify.assert_not_called()
+
     def test_unlinked_bots_offer_the_email_miniapp(self):
         context = SimpleNamespace(args=[], application=SimpleNamespace(bot_data={"flask_app": self.app}))
         message = SimpleNamespace(reply_text=AsyncMock())

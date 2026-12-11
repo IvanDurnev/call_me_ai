@@ -4,6 +4,8 @@ const emailForm = document.getElementById("connect-email-form");
 const codeForm = document.getElementById("connect-code-form");
 const emailInput = document.getElementById("connect-email");
 const codeInput = document.getElementById("connect-code");
+const registration = document.getElementById("connect-registration");
+const consent = document.getElementById("connect-consent");
 const status = document.getElementById("connect-status");
 const done = document.getElementById("connect-done");
 const buttons = [...emailForm.querySelectorAll("button"), ...codeForm.querySelectorAll("button")];
@@ -21,9 +23,16 @@ async function submitConnection(action, email, code) {
     const response = await fetch(connectBody.dataset.connectUrl, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({action, email, code, init_data: connectBridge.initData}),
+      body: JSON.stringify({
+        action, email, code, init_data: connectBridge.initData,
+        consent_to_personal_data: action === "verify" && !registration.hidden && consent.checked === true,
+      }),
     });
     const data = await response.json();
+    if (typeof data.registration_required === "boolean") {
+      registration.hidden = !data.registration_required;
+      consent.required = data.registration_required;
+    }
     if (!response.ok || !data.ok) throw new Error(data.error || "Не удалось подключить аккаунт.");
     if (action === "send") {
       requestedEmail = email;
@@ -64,6 +73,9 @@ if (!connectBridge?.initData) {
   document.getElementById("connect-change-email").addEventListener("click", () => {
     codeForm.hidden = true;
     emailForm.hidden = false;
+    registration.hidden = true;
+    consent.required = false;
+    consent.checked = false;
     status.textContent = "";
     emailInput.focus();
   });

@@ -18,7 +18,7 @@
             <div>
               <p class="eyebrow">Личный кабинет</p>
               <h1>{{ current_user.name }}</h1>
-              <p class="lead">{{ current_user.email }} · {{ current_user.phone }}</p>
+              <p class="lead">{{ current_user.email }}{% if current_user.phone %} · {{ current_user.phone }}{% endif %}</p>
             </div>
             <form method="post" action="{{ url_for('main.account_logout') }}">
               <button class="call-btn call-btn-secondary" type="submit">Выйти</button>

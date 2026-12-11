@@ -44,7 +44,7 @@ from .extensions import db
 from .max_miniapp_session import clear_max_miniapp_session, current_max_miniapp_user, set_max_miniapp_session
 from .messenger_links import CONNECT_ACCOUNT_LABEL, build_bot_start_url, build_connect_account_url, max_connect_account_button
 from .services.admin_users import build_admin_user_summaries
-from .services.email_auth import MESSENGER_LINK_PURPOSE
+from .services.email_auth import MESSENGER_LINK_PURPOSE, consume_messenger_link_code, issue_messenger_registration_code
 from .services.openai_models import list_openai_models, supports_text_chat
 from .models import AdminUser, AppUser, CallSession, CorporatePage, ChatMessage, ChatOperation, Hero, MaxBotSettings, MobileAuthToken, PricingPlan, SubscriptionPurchase
 from .services import (
@@ -2006,27 +2006,58 @@ def messenger_connect_api(channel: str):
     scope = f"{channel}:{messenger_id}"
     if action == "send":
         user = _find_app_user_by_email(email)
-        if not user:
-            return jsonify({"ok": False, "error": "Аккаунт с такой почтой не найден. Зарегистрируйтесь на сайте."}), 404
         try:
-            issue_email_code(user=user, purpose=MESSENGER_LINK_PURPOSE, scope=scope)
+            if user:
+                issue_email_code(user=user, purpose=MESSENGER_LINK_PURPOSE, scope=scope)
+            else:
+                issue_messenger_registration_code(email=email, scope=scope)
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 429 if _is_resend_wait_error(str(exc)) else 400
         except Exception as exc:
             current_app.logger.warning("Messenger linking email failed (%s)", type(exc).__name__)
             return jsonify({"ok": False, "error": "Не удалось отправить письмо. Попробуйте позже."}), 503
-        return jsonify({"ok": True})
+        return jsonify({"ok": True, "registration_required": user is None})
 
     code = str(payload.get("code") or "").strip()
     if action != "verify" or not re.fullmatch(r"[0-9]{5}", code):
         return jsonify({"ok": False, "error": "Введите пятизначный код из письма."}), 400
     try:
-        user = verify_email_code(email=email, code=code, purpose=MESSENGER_LINK_PURPOSE, scope=scope, commit=False)
+        entry = consume_messenger_link_code(email=email, code=code, scope=scope)
     except ValueError as exc:
         db.session.rollback()
         return jsonify({"ok": False, "error": str(exc)}), 400
     try:
+        user = (
+            db.session.get(AppUser, entry.app_user_id, with_for_update=True)
+            if entry.app_user_id else AppUser.query.filter_by(email=entry.email).with_for_update().first()
+        )
+        if not user:
+            if entry.app_user_id:
+                raise ValueError("Пользователь не найден. Запросите новый код.")
+            if payload.get("consent_to_personal_data") is not True:
+                db.session.rollback()
+                return jsonify({
+                    "ok": False, "registration_required": True,
+                    "error": "Для создания аккаунта подтвердите согласие на обработку персональных данных.",
+                }), 400
+            name = " ".join(
+                value.strip() for value in (sender.get("first_name"), sender.get("last_name"))
+                if isinstance(value, str) and value.strip()
+            )
+            try:
+                with db.session.begin_nested():
+                    user = AppUser(
+                        email=entry.email, name=name[:255] or _build_mobile_display_name(entry.email),
+                        phone="", consent_to_personal_data=True, consented_at=datetime.utcnow(),
+                    )
+                    db.session.add(user)
+                    db.session.flush()
+            except IntegrityError:
+                user = AppUser.query.filter_by(email=entry.email).with_for_update().first()
+                if not user:
+                    raise
         attach_messenger(user, channel, messenger_id, str(sender.get("username") or ""))
+        entry.app_user_id = user.id
         if not user.email_verified:
             user.email_verified = True
             user.email_verified_at = datetime.utcnow()

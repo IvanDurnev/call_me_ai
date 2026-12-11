@@ -24,7 +24,10 @@ test('the email mini-app verifies the code for the same address and closes after
       window: channel === 'max' ? {WebApp: bridge} : {Telegram: {WebApp: bridge}},
       async fetch(path, {body}) {
         requests.push({path, ...JSON.parse(body)});
-        return {ok: true, json: async () => ({ok: true, notified: true})};
+        const registration = channel === 'max';
+        return {ok: true, json: async () => ({
+          ok: true, notified: true, ...(requests.at(-1).action === 'send' && {registration_required: registration}),
+        })};
       },
     };
     vm.createContext(context);
@@ -33,10 +36,15 @@ test('the email mini-app verifies the code for the same address and closes after
     assert.equal(nodes.get('connect-email-form').hidden, true);
     assert.equal(nodes.get('connect-code-form').hidden, false);
     assert.equal(closed, 0);
+    const newAccount = channel === 'max';
+    assert.equal(nodes.get('connect-registration').hidden, !newAccount);
+    assert.equal(nodes.get('connect-consent').required, newAccount);
+    nodes.get('connect-consent').checked = newAccount;
     await vm.runInContext('submitConnection("verify", requestedEmail, "01234")', context);
     assert.deepEqual(requests[1], {
       path: `/api/connect-account/${channel}`,
       action: 'verify', email: 'test@example.test', code: '01234', init_data: 'signed-launch',
+      consent_to_personal_data: newAccount,
     });
     assert.equal(nodes.get('connect-code-form').hidden, true);
     assert.equal(closed, 1);
