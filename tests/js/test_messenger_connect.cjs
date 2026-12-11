@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const source = fs.readFileSync('static/messenger-connect.js', 'utf8');
+const maxAuth = fs.readFileSync('static/max-auth.js', 'utf8');
+const maxAuthBootstrap = maxAuth.slice(0, maxAuth.indexOf('\nif (maxConnectAccountUrl'));
 
 test('the email mini-app verifies the code for the same address and closes after confirmation', async () => {
   for (const channel of ['telegram', 'max']) {
@@ -43,7 +45,7 @@ test('the email mini-app verifies the code for the same address and closes after
 
 test('MAX routes the open_app start parameter to the connection form', () => {
   const destinations = [];
-  vm.runInNewContext(fs.readFileSync('static/max-auth.js', 'utf8'), {
+  vm.runInNewContext(maxAuth, {
     document: {
       body: {dataset: {maxConnectAccountUrl: '/connect-account/max'}},
       getElementById: () => null,
@@ -53,6 +55,29 @@ test('MAX routes the open_app start parameter to the connection form', () => {
       location: {replace: (url) => destinations.push(url)},
     },
   });
+  assert.deepEqual(destinations, ['/connect-account/max']);
+});
+
+test('MAX Start opens the same form for an unlinked account without closing the mini-app', async () => {
+  const destinations = [];
+  const context = {
+    document: {
+      body: {dataset: {maxAuthUrl: '/auth/max-miniapp', maxConnectAccountUrl: '/connect-account/max'}},
+      getElementById: () => null,
+    },
+    window: {
+      WebApp: {initData: 'signed-launch', close: () => assert.fail('MAX should stay open')},
+      location: {replace: (url) => destinations.push(url)},
+    },
+    async fetch(url, {body}) {
+      assert.equal(url, '/auth/max-miniapp');
+      assert.equal(JSON.parse(body).connect_in_app, true);
+      return {ok: false, status: 404, json: async () => ({ok: false, connect_required: true})};
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(maxAuthBootstrap, context);
+  await context.bootstrapMaxAuth();
   assert.deepEqual(destinations, ['/connect-account/max']);
 });
 
@@ -82,8 +107,7 @@ test('MAX navigates to contacts only after the browser confirms the session cook
       maxAuthMode: 'redirect', maxNextUrl: '/max/miniapp', maxKeepOpen: 'true',
     };
     vm.createContext(context);
-    const maxAuth = fs.readFileSync('static/max-auth.js', 'utf8');
-    vm.runInContext(maxAuth.slice(0, maxAuth.indexOf('\nif (maxAuthBody.dataset.maxConnectAccountUrl')), context);
+    vm.runInContext(maxAuthBootstrap, context);
     await context.bootstrapMaxAuth();
     assert.deepEqual(requests, ['/auth/max-miniapp', '/auth/max-miniapp/session']);
     assert.deepEqual(destinations, active ? ['/max/miniapp'] : []);

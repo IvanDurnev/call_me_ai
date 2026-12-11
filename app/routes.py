@@ -1527,6 +1527,7 @@ def max_index():
     return render_template(
         "max_picker.html", characters=characters, blocked=blocked, action_url=action_url,
         max_auth_url=url_for("main.max_miniapp_auth"), next_url=next_url,
+        max_auth_required=not user or not user.max_user_id,
         max_session_url=url_for("main.max_miniapp_session"),
         connect_account_url=url_for("main.messenger_connect_page", channel="max"),
     ), 200, {"Cache-Control": "no-store"}
@@ -1889,12 +1890,15 @@ def max_miniapp_auth():
     user = _find_app_user_by_max_user_id(max_user_id)
 
     if not user:
-        _send_messenger_notice("max", max_user_id)
+        connect_in_app = payload.get("connect_in_app") is True
+        if not connect_in_app:
+            _send_messenger_notice("max", max_user_id)
         return jsonify(
             {
                 "ok": False,
                 "error": "Для этого MAX-аккаунта не найдена привязанная учётная запись.",
-                "close_app": True,
+                "close_app": not connect_in_app,
+                "connect_required": True,
             }
         ), 404
 

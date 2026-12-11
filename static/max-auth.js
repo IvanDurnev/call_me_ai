@@ -3,6 +3,7 @@ const maxAuthUrl = maxAuthBody.dataset.maxAuthUrl;
 const maxAuthMode = maxAuthBody.dataset.maxAuthMode || "background";
 const maxNextUrl = maxAuthBody.dataset.maxNextUrl || window.location.href;
 const maxSessionUrl = maxAuthBody.dataset.maxSessionUrl;
+const maxConnectAccountUrl = maxAuthBody.dataset.maxConnectAccountUrl;
 const maxAuthStatus = document.getElementById("max-auth-status");
 const maxKeepOpen = maxAuthBody.dataset.maxKeepOpen === "true";
 
@@ -23,12 +24,17 @@ async function bootstrapMaxAuth() {
       credentials: "same-origin",
       body: JSON.stringify({
         init_data: window.WebApp.initData,
+        connect_in_app: Boolean(maxConnectAccountUrl),
       }),
     });
     const payload = await response.json();
     if (!response.ok || !payload.ok) {
+      if (payload.connect_required && maxConnectAccountUrl) {
+        window.location.replace(maxConnectAccountUrl);
+        return;
+      }
       if (payload.close_app && maxKeepOpen) {
-        maxAuthStatus.textContent = "Войдите в аккаунт Domovoice, чтобы звонить персонажам.";
+        if (maxAuthStatus) maxAuthStatus.textContent = "Войдите в аккаунт Domovoice, чтобы звонить персонажам.";
         return;
       }
       if (payload.close_app && window.WebApp?.close) {
@@ -41,7 +47,9 @@ async function bootstrapMaxAuth() {
     if (maxAuthMode === "redirect" && maxSessionUrl) {
       const sessionCheck = await fetch(maxSessionUrl, {credentials: "same-origin", cache: "no-store"});
       if (sessionCheck.status === 401) {
-        maxAuthStatus.textContent = "MAX не сохранил вход. Откройте мини-приложение заново или войдите через браузер.";
+        if (maxAuthStatus) {
+          maxAuthStatus.textContent = "MAX не сохранил вход. Откройте мини-приложение заново или войдите через браузер.";
+        }
         const loginButton = document.getElementById("max-auth-login-button");
         if (loginButton) {
           loginButton.textContent = "Войти через браузер";
@@ -71,8 +79,8 @@ async function bootstrapMaxAuth() {
   }
 }
 
-if (maxAuthBody.dataset.maxConnectAccountUrl && window.WebApp?.initDataUnsafe?.start_param === "connect_account") {
-  window.location.replace(maxAuthBody.dataset.maxConnectAccountUrl);
+if (maxConnectAccountUrl && window.WebApp?.initDataUnsafe?.start_param === "connect_account") {
+  window.location.replace(maxConnectAccountUrl);
 } else {
   bootstrapMaxAuth();
 }

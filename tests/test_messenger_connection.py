@@ -126,6 +126,23 @@ class MessengerConnectionTests(unittest.TestCase):
                                           "payload": "connect_account", "web_app": "example_bot"})
             self.assertEqual(api.return_value.send_message.call_count, 2)
 
+    @patch("app.routes._send_messenger_notice")
+    def test_unlinked_max_start_offers_the_form_without_a_duplicate_bot_message(self, notify):
+        init_data = self.signed_init_data("max")
+        for signed_in in (False, True):
+            if signed_in:
+                with self.client.session_transaction() as state:
+                    state["app_user_id"] = 1
+            picker = self.client.get("/max/miniapp")
+            self.assertIn('data-max-auth-url="/auth/max-miniapp"', picker.text)
+            self.assertIn('data-max-connect-account-url="/connect-account/max"', picker.text)
+            response = self.client.post("/auth/max-miniapp", json={"init_data": init_data, "connect_in_app": True})
+            self.assertEqual(response.status_code, 404)
+            self.assertTrue(response.json["connect_required"])
+            self.assertFalse(response.json["close_app"])
+        notify.assert_not_called()
+        self.assertIn("Пятизначный код из письма", self.client.get("/connect-account/max").text)
+
     def test_max_start_command_links_the_sender_and_confirms(self):
         with self.client.session_transaction() as state:
             state["app_user_id"] = 1
