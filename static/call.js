@@ -5,6 +5,7 @@ let characterSlug = body.dataset.characterSlug;
 let characterName = body.dataset.characterName;
 let characterDescription = body.dataset.characterDescription || "";
 const startedFrom = body.dataset.startedFrom || "web";
+const isMaxMiniapp = startedFrom === "max-miniapp";
 const maxCallAvailabilityUrl = body.dataset.callAvailabilityUrl;
 const MAX_BUSY_MESSAGE = "Линия сейчас занята";
 const appUserId = Number(body.dataset.appUserId || 0) || null;
@@ -96,7 +97,9 @@ const MIN_TURN_AUDIO_MS = Math.max(120, Number(body.dataset.minTurnAudioMs || 16
 const AUDIO_MODE = body.dataset.audioMode || "default";
 const IS_MOBILE_BROWSER = /Android|iPhone|iPad|iPod|Mobile|Windows Phone|IEMobile|Opera Mini/i
   .test(navigator.userAgent || "");
-const ENABLE_MOBILE_LOUDNESS = IS_MOBILE_BROWSER;
+// MAX can present a desktop-like user agent on touch devices.
+const ENABLE_MOBILE_LOUDNESS = IS_MOBILE_BROWSER ||
+  (isMaxMiniapp && navigator.maxTouchPoints > 0 && window.matchMedia("(pointer: coarse)").matches);
 const MOBILE_OUTPUT_GAIN = Math.max(1, Math.min(6, Number(body.dataset.mobileOutputGain || 3.8)));
 const DESKTOP_OUTPUT_GAIN = Math.max(0.5, Math.min(2, Number(body.dataset.desktopOutputGain || 1)));
 const OUTPUT_GAIN = ENABLE_MOBILE_LOUDNESS ? MOBILE_OUTPUT_GAIN : DESKTOP_OUTPUT_GAIN;
@@ -916,6 +919,17 @@ function boostAssistantLoudness(samples) {
 }
 
 function buildMicrophoneConstraints() {
+  if (isMaxMiniapp) {
+    return {
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    };
+  }
+
   const effectiveAudioMode = ENABLE_MOBILE_LOUDNESS ? AUDIO_MODE : "default";
   if (effectiveAudioMode !== "loudspeaker") {
     return { audio: true };
@@ -1380,7 +1394,15 @@ async function ensureAudioPipeline() {
     }
   };
 
-  mediaSource.connect(processorNode);
+  const micSettings = mediaStream.getAudioTracks()[0]?.getSettings?.();
+  if (isMaxMiniapp && micSettings?.autoGainControl !== true) {
+    const micGain = audioContext.createGain();
+    micGain.gain.value = 1.5;
+    mediaSource.connect(micGain);
+    micGain.connect(processorNode);
+  } else {
+    mediaSource.connect(processorNode);
+  }
   processorNode.connect(monitorGain);
   monitorGain.connect(audioContext.destination);
 }
