@@ -55,3 +55,41 @@ test('MAX routes the open_app start parameter to the connection form', () => {
   });
   assert.deepEqual(destinations, ['/connect-account/max']);
 });
+
+test('MAX navigates to contacts only after the browser confirms the session cookie', async () => {
+  for (const active of [true, false]) {
+    const destinations = [];
+    const requests = [];
+    const status = {};
+    const button = {};
+    const body = {dataset: {}};
+    const context = {
+      document: {body, getElementById: (id) => id === 'max-auth-status' ? status : button},
+      window: {
+        WebApp: {initData: 'signed-launch'},
+        location: {replace: (url) => destinations.push(url)},
+      },
+      async fetch(url) {
+        requests.push(url);
+        if (url === '/auth/max-miniapp') {
+          return {ok: true, json: async () => ({ok: true, user: {name: 'User'}})};
+        }
+        return {ok: active, status: active ? 200 : 401};
+      },
+    };
+    body.dataset = {
+      maxAuthUrl: '/auth/max-miniapp', maxSessionUrl: '/auth/max-miniapp/session',
+      maxAuthMode: 'redirect', maxNextUrl: '/max/miniapp', maxKeepOpen: 'true',
+    };
+    vm.createContext(context);
+    const maxAuth = fs.readFileSync('static/max-auth.js', 'utf8');
+    vm.runInContext(maxAuth.slice(0, maxAuth.indexOf('\nif (maxAuthBody.dataset.maxConnectAccountUrl')), context);
+    await context.bootstrapMaxAuth();
+    assert.deepEqual(requests, ['/auth/max-miniapp', '/auth/max-miniapp/session']);
+    assert.deepEqual(destinations, active ? ['/max/miniapp'] : []);
+    if (!active) {
+      assert.match(status.textContent, /не сохранил вход/);
+      assert.equal(button.target, '_blank');
+    }
+  }
+});

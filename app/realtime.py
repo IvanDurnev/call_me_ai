@@ -52,6 +52,11 @@ class SocketBridge:
         self.openai_send_lock = Lock()
         self.closed = False
         self.authenticated_user_id = session.get("app_user_id") if has_request_context() else None
+        if has_request_context() and self.authenticated_user_id is None:
+            from .max_miniapp_session import current_max_miniapp_user
+
+            user = current_max_miniapp_user()
+            self.authenticated_user_id = user.id if user else None
         self.call_session_id: int | None = None
         self.greeted = False
         self.pending_user_transcripts: dict[str, str] = {}

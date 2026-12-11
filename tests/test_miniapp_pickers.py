@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from flask import Flask
 
 from app.account_linking import build_link_payload, link_max_account, link_telegram_account
+from app.max_miniapp_session import MAX_SESSION_COOKIE
 from app.routes import main_bp
 from app.extensions import db
 from app.models import AppUser, CallSession, Hero, SubscriptionPurchase
@@ -135,6 +140,44 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
         response = self.client.get("/max/miniapp")
         self.assertIn("Подтвердите почту", response.text)
         self.assertNotIn("MAX Visible Hero", response.text)
+
+    def test_max_contacts_and_calls_work_with_only_the_embedded_session_cookie(self):
+        self._create_max_heroes()
+        self.app.config.update(TRY_CALLS_NUMBER=1, MAX_BOT_TOKEN="test-token")
+        base = "https://example.test"
+        with self.app.app_context():
+            user = db.session.get(AppUser, 7)
+            user.max_user_id = 101
+            db.session.commit()
+        self.assertEqual(self.client.get("/auth/max-miniapp/session", base_url=base).status_code, 401)
+
+        payload = {"auth_date": str(int(time.time())), "user": json.dumps({"id": 101})}
+        secret = hmac.new(b"WebAppData", b"test-token", hashlib.sha256).digest()
+        signed = "\n".join(f"{key}={value}" for key, value in sorted(payload.items()))
+        payload["hash"] = hmac.new(secret, signed.encode(), hashlib.sha256).hexdigest()
+        authenticated = self.client.post("/auth/max-miniapp", base_url=base, json={"init_data": urlencode(payload)})
+        self.assertEqual(authenticated.status_code, 200)
+        cookie = next(value for value in authenticated.headers.getlist("Set-Cookie") if value.startswith(MAX_SESSION_COOKIE))
+        for attribute in ("Secure", "HttpOnly", "SameSite=None", "Partitioned"):
+            self.assertIn(attribute, cookie)
+
+        self.client.delete_cookie(self.app.config["SESSION_COOKIE_NAME"], domain="example.test")
+        self.assertEqual(self.client.get("/auth/max-miniapp/session", base_url=base).status_code, 200)
+        self.assertIn("MAX Visible Hero", self.client.get("/max/miniapp", base_url=base).text)
+        self.assertEqual(self.client.get("/max/miniapp/max-visible", base_url=base).status_code, 200)
+        self.assertEqual(self.client.get("/account", base_url=base).status_code, 302)
+        data = {"character_slug": "max-visible", "started_from": "max-miniapp"}
+        self.assertEqual(self.client.post(
+            "/api/call-sessions/start", base_url=base, json=data, headers={"Origin": "https://other.test"},
+        ).status_code, 401)
+        self.assertEqual(self.client.post(
+            "/api/call-sessions/start", base_url=base, json=data, headers={"Origin": base},
+        ).status_code, 200)
+
+        with self.app.app_context():
+            db.session.get(AppUser, 7).max_link_uuid = "new-link-key"
+            db.session.commit()
+        self.assertEqual(self.client.get("/auth/max-miniapp/session", base_url=base).status_code, 401)
 
     def test_max_call_availability_tracks_other_calls_on_the_same_provider(self):
         self._create_max_heroes()

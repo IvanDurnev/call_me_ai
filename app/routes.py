@@ -41,6 +41,7 @@ from .characters import (
 )
 from .call_failures import BUSY_CODE, BUSY_MESSAGE, is_quota_error, mark_unconnected_failed
 from .extensions import db
+from .max_miniapp_session import clear_max_miniapp_session, current_max_miniapp_user, set_max_miniapp_session
 from .messenger_links import CONNECT_ACCOUNT_LABEL, build_bot_start_url, build_connect_account_url, max_connect_account_button
 from .services.admin_users import build_admin_user_summaries
 from .services.email_auth import MESSENGER_LINK_PURPOSE
@@ -461,10 +462,10 @@ def _admin_required(*, view_mode: str = "json"):
 
 def _current_app_user() -> AppUser | None:
     user_id = session.get(APP_USER_SESSION_KEY)
-    if not user_id:
-        return None
     try:
-        return AppUser.query.filter_by(id=user_id).first()
+        if user_id:
+            return db.session.get(AppUser, user_id)
+        return current_max_miniapp_user()
     except (OperationalError, ProgrammingError):
         db.session.rollback()
         return None
@@ -1526,6 +1527,7 @@ def max_index():
     return render_template(
         "max_picker.html", characters=characters, blocked=blocked, action_url=action_url,
         max_auth_url=url_for("main.max_miniapp_auth"), next_url=next_url,
+        max_session_url=url_for("main.max_miniapp_session"),
         connect_account_url=url_for("main.messenger_connect_page", channel="max"),
     ), 200, {"Cache-Control": "no-store"}
 
@@ -1862,17 +1864,22 @@ def _render_miniapp(slug: str, started_from: str):
 
 @main_bp.post("/auth/max-miniapp")
 def max_miniapp_auth():
-    payload = request.get_json(silent=True) or {}
-    init_data = (payload.get("init_data") or "").strip()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("init_data"), str):
+        return jsonify({"ok": False, "error": "Не удалось получить данные мини-приложения MAX."}), 400
+    init_data = payload["init_data"].strip()
 
     try:
         launch_data = _validate_max_init_data(init_data)
-    except ValueError as exc:
+        auth_age = time.time() - int(launch_data.get("auth_date", 0))
+        if not -60 <= auth_age <= 3600:
+            raise ValueError("Сессия MAX устарела. Закройте и заново откройте мини-приложение.")
+    except (TypeError, ValueError) as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
 
-    user_payload = launch_data.get("user") or {}
-    max_user_id = user_payload.get("id")
-    if not max_user_id:
+    user_payload = launch_data.get("user")
+    max_user_id = user_payload.get("id") if isinstance(user_payload, dict) else None
+    if type(max_user_id) is not int or not 0 < max_user_id < 2**63:
         return jsonify({"ok": False, "error": "MAX не передал user.id."}), 400
 
     start_param = (launch_data.get("start_param") or "").strip()
@@ -1892,7 +1899,7 @@ def max_miniapp_auth():
         ), 404
 
     _login_app_user(user)
-    return jsonify(
+    response = jsonify(
         {
             "ok": True,
             "user": {
@@ -1903,6 +1910,15 @@ def max_miniapp_auth():
             "close_app": False,
         }
     )
+    set_max_miniapp_session(response, user)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@main_bp.get("/auth/max-miniapp/session")
+def max_miniapp_session():
+    active = _current_app_user() is not None
+    return jsonify({"ok": active}), 200 if active else 401, {"Cache-Control": "no-store"}
 
 
 @main_bp.post("/auth/telegram-miniapp")
@@ -2020,7 +2036,10 @@ def messenger_connect_api(channel: str):
 
     _login_app_user(user)
     notified = _send_messenger_notice(channel, messenger_id, linked=True)
-    return jsonify({"ok": True, "notified": notified})
+    response = jsonify({"ok": True, "notified": notified})
+    if channel == "max":
+        set_max_miniapp_session(response, user)
+    return response
 
 
 @main_bp.route("/register", methods=["GET", "POST"])
@@ -2473,7 +2492,9 @@ def account_update_channel(channel: str, action: str):
 @main_bp.post("/account/logout")
 def account_logout():
     _logout_app_user()
-    return redirect(url_for("main.index"))
+    response = redirect(url_for("main.index"))
+    clear_max_miniapp_session(response)
+    return response
 
 
 @main_bp.post("/api/account/subscription/checkout")

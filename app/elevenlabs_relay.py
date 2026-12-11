@@ -7,7 +7,7 @@ from socket import SHUT_RDWR
 from threading import BoundedSemaphore, Event, Thread
 from urllib.parse import urlsplit
 
-from flask import current_app, request, session
+from flask import current_app, request
 from simple_websocket import ConnectionClosed
 from websocket import ABNF, WebSocketException, create_connection
 
@@ -28,8 +28,6 @@ def claim_browser_call(call_id, provider):
 
     origin = urlsplit(request.headers.get("Origin", ""))
     if origin.scheme not in {"https", "http"} or origin.netloc != request.host:
-        return None
-    if not session.get("app_user_id"):
         return None
     user = _current_app_user()
     if not user:

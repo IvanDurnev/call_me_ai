@@ -2,6 +2,7 @@ const maxAuthBody = document.body;
 const maxAuthUrl = maxAuthBody.dataset.maxAuthUrl;
 const maxAuthMode = maxAuthBody.dataset.maxAuthMode || "background";
 const maxNextUrl = maxAuthBody.dataset.maxNextUrl || window.location.href;
+const maxSessionUrl = maxAuthBody.dataset.maxSessionUrl;
 const maxAuthStatus = document.getElementById("max-auth-status");
 const maxKeepOpen = maxAuthBody.dataset.maxKeepOpen === "true";
 
@@ -35,6 +36,21 @@ async function bootstrapMaxAuth() {
         return;
       }
       throw new Error(payload.error || "Не удалось подключить аккаунт MAX.");
+    }
+
+    if (maxAuthMode === "redirect" && maxSessionUrl) {
+      const sessionCheck = await fetch(maxSessionUrl, {credentials: "same-origin", cache: "no-store"});
+      if (sessionCheck.status === 401) {
+        maxAuthStatus.textContent = "MAX не сохранил вход. Откройте мини-приложение заново или войдите через браузер.";
+        const loginButton = document.getElementById("max-auth-login-button");
+        if (loginButton) {
+          loginButton.textContent = "Войти через браузер";
+          loginButton.target = "_blank";
+          loginButton.rel = "noopener noreferrer";
+        }
+        return;
+      }
+      if (!sessionCheck.ok) throw new Error("Не удалось проверить вход. Откройте мини-приложение заново.");
     }
 
     if (maxAuthStatus && payload.user?.name) {

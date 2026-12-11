@@ -9,7 +9,7 @@
   </head>
   <body class="max-start" data-max-connect-account-url="{{ connect_account_url }}"{% if blocked == 'login' %}
     data-max-auth-url="{{ max_auth_url }}" data-max-auth-mode="redirect"
-    data-max-next-url="{{ next_url }}" data-max-keep-open="true"
+    data-max-next-url="{{ next_url }}" data-max-session-url="{{ max_session_url }}" data-max-keep-open="true"
   {% endif %}>
     <div class="landing-bg" aria-hidden="true"></div>
     <div class="landing-overlay" aria-hidden="true"></div>
@@ -20,7 +20,7 @@
         <section class="max-start-notice">
           {% if blocked == 'login' %}
             <p id="max-auth-status" role="status">Войдите в аккаунт, чтобы звонить персонажам.</p>
-            <a class="call-btn call-btn-primary call-link-btn" href="{{ action_url }}">Войти</a>
+            <a class="call-btn call-btn-primary call-link-btn" id="max-auth-login-button" href="{{ action_url }}">Войти</a>
           {% elif blocked == 'verify' %}
             <p>Подтвердите почту, чтобы звонить персонажам.</p>
             <a class="call-btn call-btn-primary call-link-btn" href="{{ action_url }}">Подтвердить почту</a>
@@ -52,6 +52,6 @@
       {% endif %}
     </main>
     <script src="https://st.max.ru/js/max-web-app.js"></script>
-    <script src="{{ url_for('static', filename='max-auth.js', v='max-connect-account-1') }}"></script>
+    <script src="{{ url_for('static', filename='max-auth.js', v='max-auth-session-1') }}"></script>
   </body>
 </html>
