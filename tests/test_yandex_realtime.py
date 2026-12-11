@@ -1,10 +1,35 @@
 import json
 import unittest
+from unittest.mock import Mock, patch
+from flask import Flask
 
-from app.yandex_realtime import BrowserEvents, session_update, translate_input
+from app.call_failures import ProviderBusy
+from app.yandex_realtime import BrowserEvents, serve, session_update, translate_input
 
 
 class YandexRealtimeTests(unittest.TestCase):
+    def test_yandex_quota_error_during_setup_closes_and_finalizes(self):
+        app = Flask(__name__)
+        app.config.update(YANDEX_API_KEY="test", YANDEX_FOLDER_ID="test")
+        browser, yandex = Mock(), Mock()
+        yandex.getstatus.return_value = 101
+        yandex.recv.return_value = '{"type":"error","error":{"code":"RESOURCE_EXHAUSTED"}}'
+        with (
+            app.app_context(),
+            patch("app.yandex_realtime.claim_browser_call", return_value={"name": "Дед Мороз"}),
+            patch("app.yandex_realtime.db.session.remove"),
+            patch("app.yandex_realtime.create_connection", return_value=yandex),
+            patch("app.yandex_realtime.fail_claimed_call") as fail,
+        ):
+            serve(browser, 12)
+        browser.close.assert_called_once_with(reason=1013)
+        fail.assert_called_once_with(12, "provider_busy")
+        yandex.shutdown.assert_called_once()
+
+    def test_yandex_quota_error_after_handshake_is_not_a_generic_error(self):
+        with self.assertRaises(ProviderBusy):
+            BrowserEvents().translate('{"type":"error","error":{"code":"rate_limit_exceeded"}}')
+
     def test_session_preserves_character_and_corporate_instructions(self):
         session = session_update({
             "name": "Дед Мороз",

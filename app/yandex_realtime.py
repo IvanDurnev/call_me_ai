@@ -10,8 +10,9 @@ from flask import current_app
 from simple_websocket import ConnectionClosed
 from websocket import create_connection
 
+from .call_failures import BUSY_CLOSE, BUSY_CODE, ProviderBusy, is_quota_error
 from .characters import build_runtime_instructions
-from .elevenlabs_relay import claim_browser_call, forward_audio, relay_slots
+from .elevenlabs_relay import claim_browser_call, fail_claimed_call, forward_audio, relay_slots
 from .extensions import db
 from .yandex_voices import DEFAULT_VOICE, VOICES
 
@@ -74,13 +75,14 @@ class BrowserEvents:
         elif kind == "response.output_audio_transcript.done" and event.get("transcript"):
             return json.dumps({"type": "agent_response", "agent_response_event": {"agent_response": event["transcript"]}})
         elif kind == "error":
+            if is_quota_error(event):
+                raise ProviderBusy
             return json.dumps({"type": "error", "message": "Яндекс не смог обработать голосовой запрос."})
 
 
 def serve(browser, call_id):
-    if not relay_slots.acquire(blocking=False):
-        browser.close(reason=1013)
-        return
+    acquired = False
+    claimed = False
     upstream = None
     try:
         try:
@@ -90,6 +92,10 @@ def serve(browser, call_id):
         if not character:
             browser.close(reason=1008)
             return
+        claimed = True
+        acquired = relay_slots.acquire(blocking=False)
+        if not acquired:
+            raise ProviderBusy
         key = current_app.config["YANDEX_API_KEY"]
         folder = current_app.config["YANDEX_FOLDER_ID"]
         query = urlencode({"model": f"gpt://{folder}/{MODEL}"})
@@ -109,6 +115,8 @@ def serve(browser, call_id):
             if event.get("type") == "session.updated":
                 break
             if event.get("type") == "error":
+                if is_quota_error(event):
+                    raise ProviderBusy
                 raise ValueError("Yandex rejected the session settings")
         else:
             raise TimeoutError("Yandex session setup timed out")
@@ -122,11 +130,19 @@ def serve(browser, call_id):
         }))
         upstream.send(json.dumps({"type": "response.create"}))
         upstream.settimeout(30)
-        forward_audio(browser, upstream, to_provider=translate_input, to_browser=BrowserEvents().translate)
+        forward_audio(
+            browser, upstream,
+            to_provider=translate_input,
+            to_browser=BrowserEvents().translate,
+            on_unconnected_close=lambda reason: fail_claimed_call(call_id, reason),
+        )
     except Exception as error:
         current_app.logger.warning("Yandex voice connection failed (%s)", type(error).__name__)
+        busy = is_quota_error(error)
+        if claimed:
+            fail_claimed_call(call_id, BUSY_CODE if busy else "setup_failed")
         with suppress(ConnectionClosed, OSError):
-            browser.close(reason=1011)
+            browser.close(reason=BUSY_CLOSE if busy else 1011)
     finally:
         try:
             if upstream:
@@ -134,4 +150,5 @@ def serve(browser, call_id):
         finally:
             with suppress(OSError):
                 browser.sock.shutdown(SHUT_RDWR)
-            relay_slots.release()
+            if acquired:
+                relay_slots.release()

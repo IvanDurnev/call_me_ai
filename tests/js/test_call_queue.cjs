@@ -40,7 +40,7 @@ function setup(buttonLabel = "", relayPath, socketPath) {
     finishCallSession(reason) { calls.finish.push(reason); }, loadWebCallHistory() {},
   };
   vm.createContext(context);
-  for (const name of ['syncCallControls', 'attachCommonSocketHandlers', 'admitStreamingCall', 'connectStreamingCall']) {
+  for (const name of ['syncCallControls', 'isCallCapacityError', 'attachCommonSocketHandlers', 'admitStreamingCall', 'connectStreamingCall']) {
     const start = source.indexOf(`function ${name}(`);
     assert.notEqual(start, -1);
     const next = source.slice(start + 1).search(/\n(?:async )?function /);
@@ -53,6 +53,23 @@ function setup(buttonLabel = "", relayPath, socketPath) {
   return {context, calls, deadlines, socket: context.socket,
     message: (data) => context.socket.emit('message', {data: JSON.stringify(data)})};
 }
+
+test('a provider capacity rejection shows busy and skips a relay retry', async () => {
+  const {context, calls, socket, message} = setup('', '/ws/elevenlabs/7');
+  await message({type: 'error', error: {code: 'too_many_concurrent_requests'}});
+  await socket.emit('close', {code: 1006});
+  assert.equal(context.socket, socket);
+  assert.equal(calls.statuses.at(-1), 'Все линии заняты. Попробуйте чуть позже');
+  assert.deepEqual(calls.finish, ['provider_busy']);
+  assert.equal(calls.timers, 0);
+});
+
+test('server WebSocket capacity close shows busy for Yandex', async () => {
+  const {calls, socket} = setup('', undefined, '/ws/yandex/7');
+  await socket.emit('close', {code: 1013});
+  assert.equal(calls.statuses.at(-1), 'Все линии заняты. Попробуйте чуть позже');
+  assert.deepEqual(calls.finish, ['provider_busy']);
+});
 
 test('Yandex uses the application socket and starts timing with audio', async () => {
   const {socket, calls, deadlines, message} = setup('', undefined, '/ws/yandex/7');

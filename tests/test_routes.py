@@ -982,6 +982,29 @@ class CallSessionRoutesTests(unittest.TestCase):
                     session[APP_USER_SESSION_KEY] = user_id
                 self.assertEqual(claim_retry(call_id), expected)
 
+    def test_elevenlabs_http_quota_rejection_finishes_attempt_without_minutes(self) -> None:
+        import httpx
+
+        def signed_url(**kwargs):
+            request = httpx.Request("GET", "https://api.elevenlabs.io/test")
+            response = httpx.Response(429, request=request)
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as error:
+                raise ValueError("provider quota") from error
+
+        with patch("app.routes.get_signed_url", side_effect=signed_url):
+            response = self.client.post("/api/call-sessions/start", json={
+                "character_slug": "domovenok-kuzya", "queue_aware": True,
+            })
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json["code"], "provider_busy")
+        with self.app.app_context():
+            call = CallSession.query.one()
+            self.assertEqual(call.status, "failed")
+            self.assertEqual(call.started_at, call.ended_at)
+            self.assertEqual(call.meta_json["ended_by"], "provider_busy")
+
     def test_start_call_session_uses_hero_provider_override(self) -> None:
         self.app.config["REALTIME_API_PROVIDER"] = "openai"
         with self.app.app_context():

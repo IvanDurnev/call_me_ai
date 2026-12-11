@@ -1472,10 +1472,22 @@ async function finishCallSession(reason = "client") {
   }
 }
 
-function attachCommonSocketHandlers(connection = socket, onClose) {
+function isCallCapacityError(error) {
+  if (error && typeof error === "object") {
+    return ["error", "detail", "code", "status", "type", "message", "reason"]
+      .some((key) => isCallCapacityError(error[key]));
+  }
+  if (error === 429 || error === 1013) return true;
+  return typeof error === "string" &&
+    /^(provider_busy|resource_exhausted|rate_limit_exceeded|rate_limit_error|quota_exceeded|too_many_concurrent_requests|concurrency_limit_exceeded|daily_(call_)?limit_exceeded|system_busy)$|quota exceeded|exceeded quota|too many concurrent|concurrency limit|daily call limit|daily limit exceeded|rate limit exceeded/i.test(error.trim());
+}
+
+function attachCommonSocketHandlers(connection = socket, onClose, reportedBusy = () => false) {
   connection.addEventListener("close", (event) => {
     if (connection !== socket || onClose?.(event)) return;
     const timedOut = queueTimedOut || (realtimeProvider === "elevenlabs" && event.code === 4300);
+    const busy = !manuallyClosed && !timedOut && (reportedBusy() || isCallCapacityError(event.code) || isCallCapacityError(event.reason));
+    const busyMessage = "Все линии заняты. Попробуйте чуть позже";
     connecting = false;
     callQueued = false;
     stopRingbackTone();
@@ -1491,12 +1503,12 @@ function attachCommonSocketHandlers(connection = socket, onClose) {
     commitPending = false;
     pendingResponseAfterCommit = false;
     pendingAutoEnd = false;
-    setConnectionState(timedOut ? "Время ожидания истекло. Попробуйте позвонить позже." : "Соединение завершено", false);
+    setConnectionState(busy ? busyMessage : timedOut ? "Время ожидания истекло. Попробуйте позвонить позже." : "Соединение завершено", false);
     stopAssistantPlayback();
     awaitingResponse = false;
     syncCallControls();
-    logLine(timedOut ? "Все линии заняты. Попробуйте позвонить позже." : manuallyClosed ? "Звонок завершён." : "Соединение оборвалось.");
-    void finishCallSession(timedOut ? "queue_timeout" : manuallyClosed ? "manual" : "disconnect");
+    logLine(busy ? busyMessage : timedOut ? "Все линии заняты. Попробуйте позвонить позже." : manuallyClosed ? "Звонок завершён." : "Соединение оборвалось.");
+    void finishCallSession(busy ? "provider_busy" : timedOut ? "queue_timeout" : manuallyClosed ? "manual" : "disconnect");
     if (realtimeProvider === "openai") {
       void loadWebCallHistory();
       void loadWebAccountSummary();
@@ -1664,8 +1676,9 @@ function connectStreamingCall(sessionPayload, throughRelay = false) {
   if (url) url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const connection = new WebSocket(url || sessionPayload.signed_url);
   socket = connection;
+  let busy = false;
   const retry = () => {
-    if (connection !== socket || throughRelay || !sessionPayload.relay_path ||
+    if (connection !== socket || throughRelay || !sessionPayload.relay_path || busy ||
         manuallyClosed || callActive || callQueued || queueTimedOut) return false;
     setConnectionState("Продолжаем дозваниваться..", false);
     connectStreamingCall(sessionPayload, true);
@@ -1800,6 +1813,12 @@ function connectStreamingCall(sessionPayload, throughRelay = false) {
     }
 
     if (payload.type === "error") {
+      if (isCallCapacityError(payload)) {
+        busy = true;
+        clearTimeout(deadline);
+        connection.close();
+        return;
+      }
       const message = payload.message || payload.error?.message || "unknown";
       setConnectionState("Ошибка соединения", false);
       logLine(`Ошибка звонка: ${message}`);
@@ -1808,8 +1827,8 @@ function connectStreamingCall(sessionPayload, throughRelay = false) {
 
   attachCommonSocketHandlers(connection, (event) => {
     clearTimeout(deadline);
-    return event.code !== 4300 && retry();
-  });
+    return event.code !== 4300 && !busy && !isCallCapacityError(event.code) && !isCallCapacityError(event.reason) && retry();
+  }, () => busy);
 }
 
 async function connect() {

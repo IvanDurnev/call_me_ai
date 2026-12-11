@@ -38,6 +38,7 @@ from .characters import (
     list_characters,
     normalize_realtime_settings,
 )
+from .call_failures import BUSY_CODE, BUSY_MESSAGE, is_quota_error, mark_unconnected_failed
 from .extensions import db
 from .services.admin_users import build_admin_user_summaries
 from .services.openai_models import list_openai_models, supports_text_chat
@@ -3345,18 +3346,29 @@ def start_call_session_api():
 
         try:
             _sync_elevenlabs_agent_for_character(character, agent_id=agent_id)
-        except Exception:
+        except Exception as error:
             if corporate_instructions:
-                current_app.logger.exception("Corporate call agent setup failed")
-                call_session.status = "failed"
-                call_session.ended_at = datetime.utcnow()
+                busy = is_quota_error(error)
+                mark_unconnected_failed(call_session, BUSY_CODE if busy else "setup_failed")
                 db.session.commit()
+                if busy:
+                    return jsonify({"ok": False, "code": BUSY_CODE, "error": BUSY_MESSAGE}), 429
+                current_app.logger.warning("Corporate call agent setup failed (%s)", type(error).__name__)
                 return jsonify({"ok": False, "error": "Не удалось подготовить корпоративный сценарий звонка. Попробуйте позже."}), 502
 
-        response_payload["signed_url"] = get_signed_url(
-            agent_id=agent_id,
-            api_key=current_app.config["ELEVEN_LABS_API_KEY"],
-        )
+        try:
+            response_payload["signed_url"] = get_signed_url(
+                agent_id=agent_id,
+                api_key=current_app.config["ELEVEN_LABS_API_KEY"],
+            )
+        except Exception as error:
+            busy = is_quota_error(error)
+            mark_unconnected_failed(call_session, BUSY_CODE if busy else "setup_failed")
+            db.session.commit()
+            if busy:
+                return jsonify({"ok": False, "code": BUSY_CODE, "error": BUSY_MESSAGE}), 429
+            current_app.logger.warning("ElevenLabs call setup failed (%s)", type(error).__name__)
+            return jsonify({"ok": False, "error": "Не удалось подключить звонок. Попробуйте чуть позже."}), 502
         if browser_user and payload.get("relay_fallback") is True:
             call_session.meta_json = {**call_session.meta_json, "relay_allowed": True}
             db.session.commit()
