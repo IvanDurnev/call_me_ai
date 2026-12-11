@@ -64,9 +64,11 @@ class Config:
     REALTIME_API_PROVIDER = os.getenv("REALTIME_API_PROVIDER", "openai").strip().lower() or "openai"
     YANDEX_API_KEY = os.getenv("YANDEX_API_KEY", "").strip()
     YANDEX_FOLDER_ID = os.getenv("YANDEX_FOLDER_ID", "").strip()
+    YANDEX_MAX_CONCURRENT_CALLS = int(os.getenv("YANDEX_MAX_CONCURRENT_CALLS") or "10")
     ELEVEN_LABS_API_KEY = os.getenv("ELEVEN_LABS_API_KEY", os.getenv("ELEVENLABS_API_KEY", "")).strip()
     ELEVENLABS_API_KEY = ELEVEN_LABS_API_KEY
     ELEVENLABS_AGENT_ID = os.getenv("ELEVENLABS_AGENT_ID", "").strip()
+    ELEVENLABS_MAX_CONCURRENT_CALLS = int(os.getenv("ELEVENLABS_MAX_CONCURRENT_CALLS") or "0")
     ELEVENLABS_TTS_MODEL = os.getenv("ELEVENLABS_TTS_MODEL", "eleven_flash_v2_5").strip()
     ELEVENLABS_STT_MODEL = os.getenv("ELEVENLABS_STT_MODEL", "scribe_v2").strip()
 

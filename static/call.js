@@ -5,6 +5,8 @@ let characterSlug = body.dataset.characterSlug;
 let characterName = body.dataset.characterName;
 let characterDescription = body.dataset.characterDescription || "";
 const startedFrom = body.dataset.startedFrom || "web";
+const maxCallAvailabilityUrl = body.dataset.callAvailabilityUrl;
+const MAX_BUSY_MESSAGE = "Линия сейчас занята";
 const appUserId = Number(body.dataset.appUserId || 0) || null;
 let callAccessAvailable = body.dataset.callAccessAvailable === "true";
 
@@ -50,6 +52,9 @@ let awaitingResponse = false;
 let manuallyClosed = false;
 let callActive = false;
 let connecting = false;
+let requestingMicrophone = false;
+let checkingCallAvailability = false;
+let connectionStateVersion = 0;
 let callQueued = false;
 let queueTimedOut = false;
 let callConnectedRequest = null;
@@ -762,10 +767,34 @@ function syncCallControls() {
 }
 
 function setConnectionState(text, live = false) {
-  connectionState.textContent = text;
+  connectionStateVersion++;
+  if (connectionState.textContent !== text) connectionState.textContent = text;
   if (statusDot) {
     statusDot.classList.toggle("live", live);
   }
+}
+
+async function refreshMaxCallAvailability() {
+  if (document.hidden || callActive || connecting || requestingMicrophone || checkingCallAvailability) return;
+  checkingCallAvailability = true;
+  const version = connectionStateVersion;
+  let state;
+  try {
+    const response = await fetch(maxCallAvailabilityUrl, {
+      cache: "no-store",
+      signal: AbortSignal.timeout?.(8000),
+    });
+    if (response.ok) state = (await response.json()).state;
+  } catch {
+    // Keep the indicator neutral if availability could not be checked.
+  } finally {
+    checkingCallAvailability = false;
+  }
+  if (version !== connectionStateVersion || document.hidden) return;
+  if (state === "ready") setConnectionState("Готов к звонку", true);
+  else if (state === "busy") setConnectionState(MAX_BUSY_MESSAGE);
+  else if (state === "unavailable") setConnectionState("Звонок сейчас недоступен");
+  else setConnectionState("Не удалось проверить линию");
 }
 
 function formatCallTimer(totalSeconds) {
@@ -1442,7 +1471,9 @@ async function startCallSession() {
   });
   const payload = await response.json().catch(() => ({ ok: false, error: "Invalid server response." }));
   if (!response.ok || !payload.ok) {
-    throw new Error(payload.error || "Не удалось создать звонок.");
+    const error = new Error(payload.error || "Не удалось создать звонок.");
+    error.code = payload.code;
+    throw error;
   }
   callSessionId = payload.call_session_id || null;
   return payload;
@@ -1487,7 +1518,7 @@ function attachCommonSocketHandlers(connection = socket, onClose, reportedBusy =
     if (connection !== socket || onClose?.(event)) return;
     const timedOut = queueTimedOut || (realtimeProvider === "elevenlabs" && event.code === 4300);
     const busy = !manuallyClosed && !timedOut && (reportedBusy() || isCallCapacityError(event.code) || isCallCapacityError(event.reason));
-    const busyMessage = "Все линии заняты. Попробуйте чуть позже";
+    const busyMessage = maxCallAvailabilityUrl ? MAX_BUSY_MESSAGE : "Все линии заняты. Попробуйте чуть позже";
     connecting = false;
     callQueued = false;
     stopRingbackTone();
@@ -1503,7 +1534,8 @@ function attachCommonSocketHandlers(connection = socket, onClose, reportedBusy =
     commitPending = false;
     pendingResponseAfterCommit = false;
     pendingAutoEnd = false;
-    setConnectionState(busy ? busyMessage : timedOut ? "Время ожидания истекло. Попробуйте позвонить позже." : "Соединение завершено", false);
+    const showBusy = busy || (timedOut && maxCallAvailabilityUrl);
+    setConnectionState(showBusy ? busyMessage : timedOut ? "Время ожидания истекло. Попробуйте позвонить позже." : "Соединение завершено", false);
     stopAssistantPlayback();
     awaitingResponse = false;
     syncCallControls();
@@ -1737,6 +1769,9 @@ function connectStreamingCall(sessionPayload, throughRelay = false) {
       clearTimeout(deadline);
       const status = payload.queue_status_event?.status;
       if (status === "waiting" && !callActive) {
+        if (!callQueued) {
+          void fetch(`/api/call-sessions/${callSessionId}/queued`, {method: "POST"}).catch(() => null);
+        }
         callQueued = true;
         setConnectionState("Все линии заняты. Ожидаем подключения — до 3 минут.", false);
         logLine("Вы в очереди. Соединим автоматически, когда освободится линия. Время ожидания не расходует минуты.");
@@ -1884,6 +1919,8 @@ micButton.addEventListener("click", async () => {
     return;
   }
 
+  if (requestingMicrophone) return;
+  requestingMicrophone = true;
   setConnectionState("Запрашиваем доступ к микрофону…", false);
   logLine("Нужен доступ к микрофону, чтобы начать звонок.");
 
@@ -1891,6 +1928,8 @@ micButton.addEventListener("click", async () => {
     await enableMicrophone();
   } catch {
     // Permission errors are already logged in enableMicrophone.
+  } finally {
+    requestingMicrophone = false;
   }
 
   if (!micEnabled) {
@@ -1907,13 +1946,19 @@ micButton.addEventListener("click", async () => {
     connecting = false;
     stopRingbackTone();
     syncCallControls();
-    setConnectionState("Соединение не удалось", false);
+    setConnectionState(maxCallAvailabilityUrl && isCallCapacityError(error) ? MAX_BUSY_MESSAGE : "Соединение не удалось", false);
     logLine(error instanceof Error ? error.message : String(error));
     await finishCallSession("setup_failed");
   }
 });
 
-setConnectionState("Готов к звонку", false);
+if (maxCallAvailabilityUrl) {
+  void refreshMaxCallAvailability();
+  window.setInterval(refreshMaxCallAvailability, 10000);
+  document.addEventListener("visibilitychange", refreshMaxCallAvailability);
+} else {
+  setConnectionState("Готов к звонку", false);
+}
 updateCallTimer();
 syncCallControls();
 if (!callAccessAvailable) {

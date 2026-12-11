@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, session, url_for
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from werkzeug.utils import secure_filename
 
@@ -1811,6 +1812,68 @@ def max_miniapp(slug: str):
     return _render_miniapp(slug, "max-miniapp")
 
 
+@main_bp.get("/api/max/miniapp/<slug>/availability")
+def max_call_availability(slug: str):
+    headers = {"Cache-Control": "no-store"}
+    user = _current_app_user()
+    if not user:
+        return jsonify({"state": "unavailable"}), 401, headers
+    character = get_character(slug, include_inactive=False)
+    if not character or not _shown_in_max(character):
+        return jsonify({"state": "unavailable"}), 404, headers
+    if not _app_user_ready_for_calls(user) or not _app_user_has_call_access(user):
+        return jsonify({"state": "unavailable"}), 403, headers
+
+    provider = _hero_provider(character)
+    if provider == "yandex":
+        configured = current_app.config.get("YANDEX_API_KEY") and current_app.config.get("YANDEX_FOLDER_ID")
+        limit = current_app.config.get("YANDEX_MAX_CONCURRENT_CALLS", 10)
+    elif provider == "elevenlabs":
+        configured = current_app.config.get("ELEVEN_LABS_API_KEY") and _resolve_elevenlabs_agent_id(character)
+        limit = current_app.config.get("ELEVENLABS_MAX_CONCURRENT_CALLS", 0)
+    else:
+        configured = current_app.config.get("OPENAI_API_KEY")
+        limit = 0
+    if not configured:
+        return jsonify({"state": "unavailable"}), 200, headers
+
+    now = datetime.utcnow()
+    meta = CallSession.meta_json
+    calls = CallSession.query.filter(meta["provider"].as_string() == provider)
+    active = calls.filter(CallSession.status == "active", CallSession.ended_at.is_(None))
+    busy = calls.filter(
+        CallSession.ended_at >= now - timedelta(seconds=20),
+        meta["ended_by"].as_string().in_((BUSY_CODE, "queue_timeout")),
+    )
+    if provider == "elevenlabs":
+        # A queue can be specific to the agent, even when the workspace has spare capacity.
+        busy = busy.filter(CallSession.character_slug == slug)
+        queued = active.filter(
+            CallSession.character_slug == slug,
+            meta["connected_at"].as_string().is_(None),
+            meta["queued_at"].as_string() >= (now - timedelta(minutes=3)).isoformat(),
+        )
+        if queued.with_entities(CallSession.id).first() is not None:
+            return jsonify({"state": "busy"}), 200, headers
+    if busy.with_entities(CallSession.id).first() is not None:
+        return jsonify({"state": "busy"}), 200, headers
+    if limit > 0:
+        # Ignore abandoned attempts and old rows left open by a browser disconnect.
+        active = active.filter(
+            CallSession.started_at >= now - timedelta(hours=1),
+            or_(
+                meta["connected_at"].as_string().is_not(None),
+                and_(
+                    CallSession.started_at >= now - timedelta(seconds=20),
+                    meta["queued_at"].as_string().is_(None),
+                ),
+            ),
+        )
+        if active.with_entities(CallSession.id).limit(limit).count() >= limit:
+            return jsonify({"state": "busy"}), 200, headers
+    return jsonify({"state": "ready"}), 200, headers
+
+
 def _render_miniapp(slug: str, started_from: str):
     app_user = _current_app_user()
     if not app_user:
@@ -1849,6 +1912,7 @@ def _render_miniapp(slug: str, started_from: str):
         call_access_available=access_state["has_call_access"],
         realtime_provider=_hero_provider(character),
         account_url=url_for("main.account"),
+        call_availability_url=url_for("main.max_call_availability", slug=slug) if started_from == "max-miniapp" else None,
     )
 
 
@@ -3422,17 +3486,23 @@ def start_call_session_api():
     return jsonify(response_payload)
 
 
-@main_bp.post("/api/call-sessions/<int:call_session_id>/connected")
-def call_session_connected_api(call_session_id: int):
+@main_bp.post("/api/call-sessions/<int:call_session_id>/queued", defaults={"event": "queued"})
+@main_bp.post("/api/call-sessions/<int:call_session_id>/connected", defaults={"event": "connected"})
+def call_session_connected_api(call_session_id: int, event: str):
     app_user = _current_app_user() or _current_mobile_user()
     if not app_user:
         return jsonify({"ok": False, "error": "Authentication required."}), 401
-    call_session = db.session.get(CallSession, call_session_id)
-    if not call_session or call_session.app_user_id != app_user.id:
+    call_session = CallSession.query.filter_by(id=call_session_id, app_user_id=app_user.id).with_for_update().first()
+    if not call_session:
         return jsonify({"ok": False, "error": "Call session not found."}), 404
     meta = dict(call_session.meta_json or {})
-    if meta.get("queue_aware") and not call_session.ended_at and not meta.get("connected_at"):
-        meta["connected_at"] = datetime.utcnow().isoformat()
+    timestamp = f"{event}_at"
+    if (
+        meta.get("queue_aware") and not call_session.ended_at
+        and not meta.get("connected_at") and not meta.get(timestamp)
+        and (event == "connected" or meta.get("provider") == "elevenlabs")
+    ):
+        meta[timestamp] = datetime.utcnow().isoformat()
         call_session.meta_json = meta
         db.session.commit()
     return jsonify({"ok": True})

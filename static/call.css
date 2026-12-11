@@ -445,6 +445,10 @@ body {
   border: 0;
 }
 
+.miniapp-page[data-started-from="max-miniapp"] .phone-screen {
+  position: relative;
+}
+
 .call-topline {
   display: flex;
   align-items: center;
@@ -482,6 +486,26 @@ body {
 .status-dot.live {
   background: var(--ok);
   box-shadow: 0 0 16px rgba(61, 220, 151, 0.65);
+}
+
+.max-call-status {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.max-call-status .status-dot {
+  flex: 0 0 10px;
+}
+
+.max-call-status .status-dot:not(.live) {
+  background: #838995;
+}
+
+.max-call-timer {
+  position: absolute;
+  inset: 18px 18px auto auto;
+  color: var(--muted);
+  font-size: 14px;
 }
 
 .avatar-orb {

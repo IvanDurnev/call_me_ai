@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,7 +11,7 @@ from flask import Flask
 
 from app.routes import main_bp
 from app.extensions import db
-from app.models import AppUser, Hero, SubscriptionPurchase
+from app.models import AppUser, CallSession, Hero, SubscriptionPurchase
 
 
 class MiniappPickerVisibilityTests(unittest.TestCase):
@@ -134,6 +134,70 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
         response = self.client.get("/max/miniapp")
         self.assertIn("Подтвердите почту", response.text)
         self.assertNotIn("MAX Visible Hero", response.text)
+
+    def test_max_call_availability_tracks_other_calls_on_the_same_provider(self):
+        self._create_max_heroes()
+        self.app.config.update(
+            TRY_CALLS_NUMBER=1, YANDEX_MAX_CONCURRENT_CALLS=1,
+            YANDEX_API_KEY="test-key", YANDEX_FOLDER_ID="test-folder",
+        )
+        path = "/api/max/miniapp/max-visible/availability"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        with self.client.session_transaction() as state:
+            state["app_user_id"] = 7
+        with self.app.app_context():
+            hero = Hero.query.filter_by(slug="max-visible").one()
+            hero.description = "Описание персонажа"
+            hero.realtime_settings_json = {"show_in_max": True, "provider": "yandex"}
+            db.session.commit()
+        html = self.client.get("/max/miniapp/max-visible").text
+        self.assertIn(f'data-call-availability-url="{path}"', html)
+        self.assertLess(html.index("Описание персонажа</p>"), html.index('id="connection-state"'))
+        self.assertEqual(self.client.get(path).headers["Cache-Control"], "no-store")
+        self.assertEqual(self.client.get(path).json, {"state": "ready"})
+        self.assertEqual(self.client.get("/api/max/miniapp/max-hidden/availability").status_code, 404)
+
+        with self.app.app_context():
+            now = datetime.utcnow()
+            db.session.add_all([
+                CallSession(character_slug="other", status="active", meta_json={"provider": "elevenlabs"}),
+                CallSession(character_slug="other", status="active", started_at=now - timedelta(minutes=5),
+                            meta_json={"provider": "yandex"}),
+            ])
+            db.session.commit()
+        self.assertEqual(self.client.get(path).json, {"state": "ready"})
+        with self.app.app_context():
+            call = CallSession(character_slug="other", status="active", meta_json={"provider": "yandex"})
+            db.session.add(call)
+            db.session.commit()
+            call_id = call.id
+        self.assertEqual(self.client.get(path).json, {"state": "busy"})
+        with self.app.app_context():
+            db.session.get(CallSession, call_id).mark_finished()
+            db.session.commit()
+        self.assertEqual(self.client.get(path).json, {"state": "ready"})
+
+    def test_max_call_availability_reflects_elevenlabs_queue_until_admitted(self):
+        self._create_max_heroes()
+        self.app.config.update(
+            TRY_CALLS_NUMBER=1, REALTIME_API_PROVIDER="elevenlabs",
+            ELEVEN_LABS_API_KEY="test-key", ELEVENLABS_AGENT_ID="test-agent",
+        )
+        with self.client.session_transaction() as state:
+            state["app_user_id"] = 7
+        with self.app.app_context():
+            call = CallSession(
+                app_user_id=7, character_slug="max-visible", status="active",
+                meta_json={"provider": "elevenlabs", "queue_aware": True},
+            )
+            db.session.add(call)
+            db.session.commit()
+            call_id = call.id
+        path = "/api/max/miniapp/max-visible/availability"
+        self.assertEqual(self.client.post(f"/api/call-sessions/{call_id}/queued").status_code, 200)
+        self.assertEqual(self.client.get(path).json, {"state": "busy"})
+        self.assertEqual(self.client.post(f"/api/call-sessions/{call_id}/connected").status_code, 200)
+        self.assertEqual(self.client.get(path).json, {"state": "ready"})
 
     def test_index_links_to_web_messenger_without_telegram_source(self) -> None:
         characters = [

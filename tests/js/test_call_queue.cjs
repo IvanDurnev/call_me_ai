@@ -4,8 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('static/call.js', 'utf8');
 
-function setup(buttonLabel = "", relayPath, socketPath) {
-  const calls = {timers: 0, connected: 0, finish: [], statuses: [], buttons: []};
+function setup(buttonLabel = "", relayPath, socketPath, maxCallAvailabilityUrl) {
+  const calls = {timers: 0, connected: 0, queued: 0, finish: [], statuses: [], buttons: []};
   const deadlines = new Map();
   class Socket {
     static OPEN = 1;
@@ -35,8 +35,13 @@ function setup(buttonLabel = "", relayPath, socketPath) {
     setMicButtonState(text, disabled) { calls.buttons.push({text, disabled}); }, setMicButtonTone() {},
     body: {dataset: {callButtonLabel: buttonLabel}},
     callAccessAvailable: true, parseSampleRate() { return null; },
+    maxCallAvailabilityUrl, MAX_BUSY_MESSAGE: "Линия сейчас занята",
     decodePcm16() { return 'audio'; }, async playNextChunk() {},
-    fetch() { calls.connected++; return Promise.resolve({ok: true}); },
+    fetch(path) {
+      if (path.endsWith('/queued')) calls.queued++;
+      else calls.connected++;
+      return Promise.resolve({ok: true});
+    },
     finishCallSession(reason) { calls.finish.push(reason); }, loadWebCallHistory() {},
   };
   vm.createContext(context);
@@ -69,6 +74,38 @@ test('server WebSocket capacity close shows busy for Yandex', async () => {
   await socket.emit('close', {code: 1013});
   assert.equal(calls.statuses.at(-1), 'Все линии заняты. Попробуйте чуть позже');
   assert.deepEqual(calls.finish, ['provider_busy']);
+});
+
+test('MAX shows the idle busy label after a capacity rejection', async () => {
+  const {calls, socket} = setup('', undefined, '/ws/yandex/7', '/availability');
+  await socket.emit('close', {code: 1013});
+  assert.equal(calls.statuses.at(-1), 'Линия сейчас занята');
+});
+
+test('MAX refreshes the indicator without replacing a newer call status', async () => {
+  let resolveResponse;
+  const statuses = [];
+  const context = {
+    AbortSignal, document: {hidden: false}, maxCallAvailabilityUrl: '/availability',
+    MAX_BUSY_MESSAGE: 'Линия сейчас занята', callActive: false, connecting: false,
+    requestingMicrophone: false, checkingCallAvailability: false, connectionStateVersion: 0,
+    setConnectionState(text, live = false) { statuses.push([text, live]); context.connectionStateVersion++; },
+    fetch() { return new Promise((resolve) => { resolveResponse = resolve; }); },
+  };
+  vm.createContext(context);
+  const start = source.indexOf('async function refreshMaxCallAvailability(');
+  vm.runInContext(source.slice(start, source.indexOf('\nfunction ', start)), context);
+  for (const [state, expected] of [['busy', ['Линия сейчас занята', false]], ['ready', ['Готов к звонку', true]]]) {
+    const refresh = context.refreshMaxCallAvailability();
+    resolveResponse({ok: true, json: async () => ({state})});
+    await refresh;
+    assert.deepEqual(statuses.at(-1), expected);
+  }
+  const refresh = context.refreshMaxCallAvailability();
+  context.setConnectionState('На линии', true);
+  resolveResponse({ok: true, json: async () => ({state: 'busy'})});
+  await refresh;
+  assert.deepEqual(statuses.at(-1), ['На линии', true]);
 });
 
 test('Yandex uses the application socket and starts timing with audio', async () => {
@@ -129,6 +166,8 @@ test('hold audio and metadata do not start a call; admission starts it once', as
   await socket.emit('open');
   await message({type: 'conversation_initiation_metadata'});
   await message({type: 'queue_status', queue_status_event: {status: 'waiting'}});
+  await message({type: 'queue_status', queue_status_event: {status: 'waiting'}});
+  assert.equal(calls.queued, 1);
   await message({type: 'audio', audio_event: {audio_base_64: 'AAAA'}});
   assert.equal(calls.timers, 0);
   assert.equal(context.callActive, false);
