@@ -2,50 +2,55 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Выберите персонажа</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='20260409maxpicker') }}">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Звонки персонажам</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='max-start-1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='max-picker.css', v='1') }}">
   </head>
-  <body class="miniapp-page account-page" data-max-auth-url="{{ max_auth_url }}">
-    <main class="call-shell account-shell">
-      <section class="phone-frame">
-        <div class="phone-screen account-screen">
-          <div class="voices-header">
-            <p class="eyebrow">Max</p>
-            <h1>Выберите персонажа</h1>
-            <p class="lead">Откройте карточку героя, чтобы перейти к звонку.</p>
-          </div>
+  <body class="max-start"{% if blocked == 'login' %}
+    data-max-auth-url="{{ max_auth_url }}" data-max-auth-mode="redirect"
+    data-max-next-url="{{ next_url }}" data-max-keep-open="true"
+  {% endif %}>
+    <div class="landing-bg" aria-hidden="true"></div>
+    <div class="landing-overlay" aria-hidden="true"></div>
 
-          <div class="voice-list max-picker-list">
-            {% for character in characters if character.is_active %}
-              <a class="character-card character-card-rich max-picker-card" href="{{ character.link }}">
-                <span class="character-card-top">
-                  <span class="landing-character-avatar{{ ' landing-character-avatar-image' if character.avatar_url else '' }}">
-                    {% if character.avatar_url %}
-                      <img src="{{ character.avatar_url }}" alt="{{ character.name }}">
-                    {% else %}
-                      <span class="character-emoji">{{ character.emoji }}</span>
-                    {% endif %}
-                  </span>
-                </span>
-                <strong>{{ character.name }}</strong>
-                <span>{{ character.description }}</span>
-              </a>
-            {% else %}
-              <article class="voice-card">
-                <div class="voice-card-head">
-                  <div>
-                    <h2>Персонажи пока не добавлены</h2>
-                    <p>Когда герои появятся, здесь можно будет выбрать, кому позвонить.</p>
-                  </div>
-                </div>
-              </article>
-            {% endfor %}
-          </div>
+    <main class="max-start-content">
+      <h1>Нажмите на персонажа, чтобы позвонить ему</h1>
+      {% if blocked %}
+        <section class="max-start-notice">
+          {% if blocked == 'login' %}
+            <p id="max-auth-status" role="status">Войдите в аккаунт, чтобы звонить персонажам.</p>
+            <a class="call-btn call-btn-primary call-link-btn" href="{{ action_url }}">Войти</a>
+          {% elif blocked == 'verify' %}
+            <p>Подтвердите почту, чтобы звонить персонажам.</p>
+            <a class="call-btn call-btn-primary call-link-btn" href="{{ action_url }}">Подтвердить почту</a>
+          {% else %}
+            <p>Доступные минуты закончились. Подключите тариф, чтобы продолжить звонить.</p>
+            <a class="call-btn call-btn-primary call-link-btn" href="{{ action_url }}">Перейти к тарифам</a>
+          {% endif %}
+        </section>
+      {% elif characters %}
+        <div class="max-start-characters">
+          {% for character in characters %}
+            <a class="character-card character-card-rich max-start-character" href="{{ url_for('main.max_miniapp', slug=character.slug) }}">
+              <span class="landing-character-avatar{{ ' landing-character-avatar-image' if character.avatar_url else '' }}" aria-hidden="true">
+                {% if character.avatar_url %}
+                  <img src="{{ character.avatar_url }}" alt="">
+                {% else %}
+                  <span class="character-emoji">{{ character.emoji }}</span>
+                {% endif %}
+              </span>
+              <strong>{{ character.name }}</strong>
+            </a>
+          {% endfor %}
         </div>
-      </section>
+      {% else %}
+        <p class="max-start-notice">В MAX пока нет доступных персонажей.</p>
+      {% endif %}
     </main>
-    <script src="https://st.max.ru/js/max-web-app.js"></script>
-    <script src="{{ url_for('static', filename='max-auth.js', v='20260409maxauth') }}"></script>
+    {% if blocked == 'login' %}
+      <script src="https://st.max.ru/js/max-web-app.js"></script>
+      <script src="{{ url_for('static', filename='max-auth.js', v='max-start-1') }}"></script>
+    {% endif %}
   </body>
 </html>

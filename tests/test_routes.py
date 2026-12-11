@@ -1166,6 +1166,7 @@ class CallSessionRoutesTests(unittest.TestCase):
                 "emoji": "AI",
                 "description": "Тестовый герой",
                 "provider": "openai",
+                "show_in_max": True,
                 "voice": "verse",
             },
         )
@@ -1174,11 +1175,16 @@ class CallSessionRoutesTests(unittest.TestCase):
         payload = response.get_json()
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["hero"]["provider"], "openai")
+        self.assertTrue(payload["hero"]["show_in_max"])
 
         with self.app.app_context():
             hero = Hero.query.filter_by(slug="domovenok-kuzya").first()
             self.assertIsNotNone(hero)
             self.assertEqual((hero.realtime_settings_json or {}).get("provider"), "openai")
+
+        hidden = self.client.patch("/api/heroes/domovenok-kuzya", json={"show_in_max": False})
+        self.assertEqual(hidden.status_code, 200)
+        self.assertFalse(hidden.json["hero"]["show_in_max"])
 
     def test_yandex_hero_configuration_and_call_lifecycle(self) -> None:
         from app.elevenlabs_relay import claim_browser_call

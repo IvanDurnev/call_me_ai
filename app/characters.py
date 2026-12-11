@@ -402,6 +402,8 @@ def normalize_realtime_settings(settings: dict[str, Any] | None) -> dict[str, An
         normalized["yandex_role"] = role
 
     provider = str(payload.get("provider") or "").strip().lower()
+    if payload.get("show_in_max") is True:
+        normalized["show_in_max"] = True
     if provider in {"openai", "elevenlabs", "yandex"}:
         normalized["provider"] = provider
 

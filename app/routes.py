@@ -1559,13 +1559,33 @@ def redirect_ru_to_index():
 
 @main_bp.get("/max/miniapp")
 def max_index():
-    characters = [
-        character
-        for character in _serialize_characters(list_characters())
-        if _coerce_bool(character.get("is_active", True), default=True)
-    ]
-    items = [{**character, "link": url_for("main.max_miniapp", slug=character["slug"])} for character in characters]
-    return render_template("max_picker.html", characters=items, max_auth_url=url_for("main.max_miniapp_auth"))
+    user = _current_app_user()
+    next_url = url_for("main.max_index")
+    characters = []
+    if not user:
+        blocked = "login"
+        action_url = url_for("main.login_email", next=next_url)
+    elif not _app_user_ready_for_calls(user):
+        blocked = "verify"
+        action_url = url_for("main.verify_email", email=user.email, purpose="verify_email", next=next_url)
+    elif not _app_user_has_call_access(user):
+        blocked = "minutes"
+        action_url = url_for("main.account")
+    else:
+        blocked = action_url = None
+        characters = [
+            _serialize_character(character)
+            for character in list_characters()
+            if _coerce_bool(character.get("is_active", True), default=True) and _shown_in_max(character)
+        ]
+    return render_template(
+        "max_picker.html", characters=characters, blocked=blocked, action_url=action_url,
+        max_auth_url=url_for("main.max_miniapp_auth"), next_url=next_url,
+    ), 200, {"Cache-Control": "no-store"}
+
+
+def _shown_in_max(character: dict) -> bool:
+    return (character.get("realtime_settings") or {}).get("show_in_max") is True
 
 
 @main_bp.get("/health")
@@ -1795,11 +1815,7 @@ def _render_miniapp(slug: str, started_from: str):
     app_user = _current_app_user()
     if not app_user:
         if started_from == "max-miniapp":
-            return render_template(
-                "max_auth_bridge.html",
-                max_auth_url=url_for("main.max_miniapp_auth"),
-                next_url=request.url,
-            )
+            return redirect(url_for("main.max_index"))
         if started_from == "telegram-miniapp":
             return render_template(
                 "telegram_auth_bridge.html",
@@ -1811,7 +1827,7 @@ def _render_miniapp(slug: str, started_from: str):
         return redirect(url_for("main.verify_email", email=app_user.email, purpose="verify_email", next=request.url))
 
     character = get_character(slug, include_inactive=False)
-    if not character:
+    if not character or (started_from == "max-miniapp" and not _shown_in_max(character)):
         abort(404)
 
     ws_base = (current_app.config.get("PUBLIC_BASE_URL") or request.url_root).rstrip("/")
@@ -1821,6 +1837,8 @@ def _render_miniapp(slug: str, started_from: str):
         ws_base = "ws://" + ws_base.removeprefix("http://")
 
     access_state = _app_user_access_state(app_user)
+    if started_from == "max-miniapp" and not access_state["has_call_access"]:
+        return redirect(url_for("main.max_index"))
 
     return render_template(
         "miniapp.html",
@@ -2802,7 +2820,9 @@ def create_hero_api():
     if not name:
         return jsonify({"ok": False, "error": "Hero name is required."}), 400
 
-    settings = normalize_realtime_settings({key: payload.get(key) for key in ("provider", "text_chat_model", "yandex_voice")})
+    settings = normalize_realtime_settings({
+        key: payload.get(key) for key in ("provider", "text_chat_model", "yandex_voice", "show_in_max")
+    })
     provider = settings.get("provider") or _realtime_provider()
     elevenlabs_voice_id = str(payload.get("elevenlabs_voice_id") or "").strip()
     if provider == "elevenlabs" and (
@@ -2932,6 +2952,7 @@ def update_hero_api(slug: str):
 
     realtime_settings = normalize_realtime_settings(hero.realtime_settings_json)
     realtime_field_map = {
+        "show_in_max": "show_in_max",
         "text_chat_model": "text_chat_model",
         "provider": "provider",
         "realtime_model": "model",
@@ -3284,6 +3305,10 @@ def start_call_session_api():
         return jsonify({"ok": False, "error": "Hero not found."}), 404
 
     corporate_page_id = payload.get("corporate_page_id")
+    if started_from == "max-miniapp" and (
+        not browser_user or corporate_page_id is not None or not _shown_in_max(character)
+    ):
+        return jsonify({"ok": False, "error": "Звонок этому персонажу недоступен в MAX."}), 403
     if corporate_page_id is not None:
         from .corporate import corporate_access
         if type(corporate_page_id) is not int or not corporate_access(app_user, corporate_page_id, slug):
@@ -3732,6 +3757,7 @@ def _serialize_character(character: dict) -> dict:
     payload["knowledge_summary"] = _knowledge_summary(payload.get("knowledge_text") or "")
     realtime_settings = normalize_realtime_settings(payload.get("realtime_settings"))
     payload["realtime_settings"] = realtime_settings
+    payload["show_in_max"] = _shown_in_max(payload)
     payload["realtime_model"] = realtime_settings.get("model", "")
     payload["text_chat_model"] = realtime_settings.get("text_chat_model", "")
     payload["input_transcription_model"] = realtime_settings.get("input_transcription_model", "")

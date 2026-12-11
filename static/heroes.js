@@ -301,6 +301,7 @@ function buildHeroSavePayload(form, hero) {
     description: formData.get("description"),
     provider,
     is_active: formData.get("is_active") === "on",
+    show_in_max: formData.get("show_in_max") === "on",
     greeting_prompt: formData.get("greeting_prompt"),
     system_prompt: formData.get("system_prompt"),
     instructions_override: formData.get("instructions_override"),
@@ -432,7 +433,11 @@ function renderEditor() {
         </div>`}
         <label class="hero-field hero-field-inline">
           <input name="is_active" type="checkbox" ${hero.is_active ? "checked" : ""}>
-          <span>Герой активен и показывается в /start</span>
+          <span>Персонаж активен</span>
+        </label>
+        <label class="hero-field hero-field-inline">
+          <input name="show_in_max" type="checkbox" ${hero.show_in_max ? "checked" : ""}>
+          <span>Отображать в Max</span>
         </label>
       </div>
 
@@ -1158,6 +1163,7 @@ createForm?.addEventListener("submit", async (event) => {
     name: formData.get("name"),
     emoji: formData.get("emoji"),
     provider: formData.get("provider") || initialState.realtime_provider || "openai",
+    show_in_max: formData.get("show_in_max") === "on",
   };
   const voice = formData.get("create_voice");
   if (payload.provider === "elevenlabs") payload.elevenlabs_voice_id = voice;

@@ -3,10 +3,11 @@ const maxAuthUrl = maxAuthBody.dataset.maxAuthUrl;
 const maxAuthMode = maxAuthBody.dataset.maxAuthMode || "background";
 const maxNextUrl = maxAuthBody.dataset.maxNextUrl || window.location.href;
 const maxAuthStatus = document.getElementById("max-auth-status");
+const maxKeepOpen = maxAuthBody.dataset.maxKeepOpen === "true";
 
 async function bootstrapMaxAuth() {
   if (!maxAuthUrl || !window.WebApp?.initData) {
-    if (maxAuthStatus) {
+    if (maxAuthStatus && !maxKeepOpen) {
       maxAuthStatus.textContent = "Не удалось получить данные MAX mini app.";
     }
     return;
@@ -25,6 +26,10 @@ async function bootstrapMaxAuth() {
     });
     const payload = await response.json();
     if (!response.ok || !payload.ok) {
+      if (payload.close_app && maxKeepOpen) {
+        maxAuthStatus.textContent = "Войдите в аккаунт Domovoice, чтобы звонить персонажам.";
+        return;
+      }
       if (payload.close_app && window.WebApp?.close) {
         window.WebApp.close();
         return;
@@ -40,7 +45,7 @@ async function bootstrapMaxAuth() {
       window.location.replace(maxNextUrl);
     }
   } catch (error) {
-    if (window.WebApp?.close && error?.message?.includes("не найдена привязанная учётная запись")) {
+    if (!maxKeepOpen && window.WebApp?.close && error?.message?.includes("не найдена привязанная учётная запись")) {
       window.WebApp.close();
       return;
     }

@@ -139,6 +139,12 @@ class SocketBridge:
             app_user = db.session.get(AppUser, app_user_id) if app_user_id else None
             if not app_user:
                 raise ValueError("Регистрация обязательна перед первым звонком.")
+            if started_from == "max-miniapp" and (
+                self.authenticated_user_id != app_user.id
+                or not app_user.email_verified
+                or not (self.character.get("realtime_settings") or {}).get("show_in_max")
+            ):
+                raise ValueError("Звонок этому персонажу недоступен в MAX.")
 
             existing_call_session_id = payload.get("call_session_id")
             if existing_call_session_id:

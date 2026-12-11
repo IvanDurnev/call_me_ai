@@ -55,6 +55,10 @@
                   <span>Голос</span>
                   <select name="create_voice" required></select>
                 </label>
+                <label class="hero-field hero-field-inline">
+                  <input name="show_in_max" type="checkbox">
+                  <span>Отображать в Max</span>
+                </label>
                 <button class="call-btn call-btn-primary" type="submit">Добавить</button>
                 <div class="hero-status" id="hero-create-status">Новый герой появится в списке слева.</div>
               </form>
@@ -72,6 +76,6 @@
 
     <script id="heroes-initial-state" type="application/json">{{ initial_state|safe }}</script>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="{{ url_for('static', filename='heroes.js', v='yandex-voice-1') }}"></script>
+    <script src="{{ url_for('static', filename='heroes.js', v='max-visibility-1') }}"></script>
   </body>
 </html>
