@@ -74,10 +74,14 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
         ]
 
         with patch("app.routes.list_characters", return_value=characters):
-            response = self.client.get("/miniapp")
+            response = self.client.get("/miniapp?source=telegram-miniapp")
 
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
+        self.assertIn("<h1>Мои контакты</h1>", html)
+        self.assertIn("max-picker.css", html)
+        self.assertIn('<ul class="max-start-characters"', html)
+        self.assertIn('href="/miniapp/active-hero?source=telegram-miniapp"', html)
         self.assertIn("Active Hero", html)
         self.assertNotIn("Inactive Hero", html)
         self.assertNotIn("Inactive Hero String", html)
@@ -111,6 +115,7 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
         response = self.client.get(path)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn("<h1>Мои контакты</h1>", response.text)
+        self.assertIn('href="/max/miniapp/max-visible"', response.text)
         self.assertIn("MAX Visible Hero", response.text)
         self.assertNotIn("MAX Hidden Hero", response.text)
         self.assertNotIn("MAX Inactive Hero", response.text)

@@ -7,15 +7,24 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='max-start-1') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='max-picker.css', v='2') }}">
   </head>
-  <body class="max-start" data-max-connect-account-url="{{ connect_account_url }}"{% if max_auth_required %}
-    data-max-auth-url="{{ max_auth_url }}" data-max-auth-mode="redirect"
-    data-max-next-url="{{ next_url }}" data-max-session-url="{{ max_session_url }}" data-max-keep-open="true"
-  {% endif %}>
+  <body class="max-start"
+    {% if platform == 'max' %}
+      data-max-connect-account-url="{{ connect_account_url }}"
+      {% if max_auth_required %}
+        data-max-auth-url="{{ max_auth_url }}" data-max-auth-mode="redirect"
+        data-max-next-url="{{ next_url }}" data-max-session-url="{{ max_session_url }}" data-max-keep-open="true"
+      {% endif %}
+    {% else %}
+      data-telegram-auth-url="{{ telegram_auth_url }}" data-telegram-connect-account-url="{{ connect_account_url }}"
+    {% endif %}>
     <div class="landing-bg" aria-hidden="true"></div>
     <div class="landing-overlay" aria-hidden="true"></div>
 
     <main class="max-start-content">
       <h1>Мои контакты</h1>
+      {% if platform == 'telegram' %}
+        <p class="max-start-notice" id="telegram-auth-status" role="status" hidden></p>
+      {% endif %}
       {% if blocked %}
         <section class="max-start-notice">
           {% if blocked == 'login' %}
@@ -33,7 +42,7 @@
         <ul class="max-start-characters" role="list">
           {% for character in characters %}
             <li>
-              <a class="max-start-character" href="{{ url_for('main.max_miniapp', slug=character.slug) }}" aria-label="Позвонить — {{ character.name }}">
+              <a class="max-start-character" href="{{ character.link }}" aria-label="Позвонить — {{ character.name }}">
                 <span class="max-start-avatar" aria-hidden="true">
                   {% if character.avatar_url %}
                     <img src="{{ character.avatar_url }}" alt="">
@@ -48,10 +57,15 @@
           {% endfor %}
         </ul>
       {% else %}
-        <p class="max-start-notice">В MAX пока нет доступных персонажей.</p>
+        <p class="max-start-notice">В {{ 'MAX' if platform == 'max' else 'Telegram' }} пока нет доступных персонажей.</p>
       {% endif %}
     </main>
-    <script src="https://st.max.ru/js/max-web-app.js"></script>
-    <script src="{{ url_for('static', filename='max-auth.js', v='max-start-connect-1') }}"></script>
+    {% if platform == 'max' %}
+      <script src="https://st.max.ru/js/max-web-app.js"></script>
+      <script src="{{ url_for('static', filename='max-auth.js', v='max-start-connect-1') }}"></script>
+    {% else %}
+      <script src="https://telegram.org/js/telegram-web-app.js"></script>
+      <script src="{{ url_for('static', filename='telegram-auth.js', v='telegram-contacts-1') }}"></script>
+    {% endif %}
   </body>
 </html>

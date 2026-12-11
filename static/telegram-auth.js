@@ -15,6 +15,7 @@ async function bootstrapTelegramAuth() {
   if (!telegramAuthUrl || !telegramWebApp?.initData) {
     if (telegramAuthStatus) {
       telegramAuthStatus.textContent = "Не удалось получить данные Telegram mini app.";
+      telegramAuthStatus.hidden = false;
     }
     return;
   }
@@ -50,6 +51,7 @@ async function bootstrapTelegramAuth() {
   } catch (error) {
     if (telegramAuthStatus) {
       telegramAuthStatus.textContent = error.message || "Не удалось подключить аккаунт Telegram.";
+      telegramAuthStatus.hidden = false;
     }
   }
 }

@@ -1532,12 +1532,15 @@ def max_index():
     else:
         blocked = action_url = None
         characters = [
-            _serialize_character(character)
+            {
+                **_serialize_character(character),
+                "link": url_for("main.max_miniapp", slug=character["slug"]),
+            }
             for character in list_characters()
             if _coerce_bool(character.get("is_active", True), default=True) and _shown_in_max(character)
         ]
     return render_template(
-        "max_picker.html", characters=characters, blocked=blocked, action_url=action_url,
+        "messenger_picker.html", platform="max", characters=characters, blocked=blocked, action_url=action_url,
         max_auth_url=url_for("main.max_miniapp_auth"), next_url=next_url,
         max_auth_required=not user or not user.max_user_id,
         max_session_url=url_for("main.max_miniapp_session"),
@@ -1764,7 +1767,7 @@ def telegram_picker():
     ]
     items = [{**character, "link": url_for("main.miniapp", slug=character["slug"], source="telegram-miniapp")} for character in characters]
     return render_template(
-        "telegram_picker.html", characters=items,
+        "messenger_picker.html", platform="telegram", characters=items,
         telegram_auth_url=url_for("main.telegram_miniapp_auth"),
         connect_account_url=url_for("main.messenger_connect_page", channel="telegram"),
     )
