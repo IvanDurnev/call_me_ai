@@ -104,7 +104,7 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
         self.app.config["TRY_CALLS_NUMBER"] = 1
         response = self.client.get(path)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
-        self.assertIn("Нажмите на персонажа, чтобы позвонить ему", response.text)
+        self.assertIn("<h1>Мои контакты</h1>", response.text)
         self.assertIn("MAX Visible Hero", response.text)
         self.assertNotIn("MAX Hidden Hero", response.text)
         self.assertNotIn("MAX Inactive Hero", response.text)

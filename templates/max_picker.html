@@ -3,9 +3,9 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <title>Звонки персонажам</title>
+    <title>Мои контакты</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='max-start-1') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='max-picker.css', v='1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='max-picker.css', v='2') }}">
   </head>
   <body class="max-start"{% if blocked == 'login' %}
     data-max-auth-url="{{ max_auth_url }}" data-max-auth-mode="redirect"
@@ -15,7 +15,7 @@
     <div class="landing-overlay" aria-hidden="true"></div>
 
     <main class="max-start-content">
-      <h1>Нажмите на персонажа, чтобы позвонить ему</h1>
+      <h1>Мои контакты</h1>
       {% if blocked %}
         <section class="max-start-notice">
           {% if blocked == 'login' %}
@@ -30,20 +30,23 @@
           {% endif %}
         </section>
       {% elif characters %}
-        <div class="max-start-characters">
+        <ul class="max-start-characters" role="list">
           {% for character in characters %}
-            <a class="character-card character-card-rich max-start-character" href="{{ url_for('main.max_miniapp', slug=character.slug) }}">
-              <span class="landing-character-avatar{{ ' landing-character-avatar-image' if character.avatar_url else '' }}" aria-hidden="true">
-                {% if character.avatar_url %}
-                  <img src="{{ character.avatar_url }}" alt="">
-                {% else %}
-                  <span class="character-emoji">{{ character.emoji }}</span>
-                {% endif %}
-              </span>
-              <strong>{{ character.name }}</strong>
-            </a>
+            <li>
+              <a class="max-start-character" href="{{ url_for('main.max_miniapp', slug=character.slug) }}" aria-label="Позвонить — {{ character.name }}">
+                <span class="max-start-avatar" aria-hidden="true">
+                  {% if character.avatar_url %}
+                    <img src="{{ character.avatar_url }}" alt="">
+                  {% else %}
+                    {{ character.emoji }}
+                  {% endif %}
+                </span>
+                <strong class="max-start-name">{{ character.name }}</strong>
+                <span class="max-start-dial" aria-hidden="true">📞</span>
+              </a>
+            </li>
           {% endfor %}
-        </div>
+        </ul>
       {% else %}
         <p class="max-start-notice">В MAX пока нет доступных персонажей.</p>
       {% endif %}
