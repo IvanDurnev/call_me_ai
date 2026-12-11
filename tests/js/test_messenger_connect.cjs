@@ -7,6 +7,34 @@ const source = fs.readFileSync('static/messenger-connect.js', 'utf8');
 const maxAuth = fs.readFileSync('static/max-auth.js', 'utf8');
 const maxAuthBootstrap = maxAuth.slice(0, maxAuth.indexOf('\nif (maxConnectAccountUrl'));
 
+test('Telegram Main Mini App opens the connection form only for an unlinked account', async () => {
+  const telegramAuth = fs.readFileSync('static/telegram-auth.js', 'utf8');
+  for (const linked of [true, false]) {
+    const destinations = [];
+    const context = {
+      document: {
+        body: {dataset: {
+          telegramAuthUrl: '/auth/telegram-miniapp', telegramConnectAccountUrl: '/connect-account/telegram',
+        }},
+        getElementById: () => null,
+      },
+      window: {
+        Telegram: {WebApp: {initData: 'signed-launch', ready() {}, expand() {}, close: () => assert.fail()}},
+        location: {replace: (url) => destinations.push(url)},
+      },
+      async fetch(url, {body}) {
+        assert.equal(url, '/auth/telegram-miniapp');
+        assert.equal(JSON.parse(body).connect_in_app, true);
+        return {ok: linked, json: async () => ({ok: linked, connect_required: !linked})};
+      },
+    };
+    vm.createContext(context);
+    vm.runInContext(telegramAuth.slice(0, telegramAuth.lastIndexOf('\nbootstrapTelegramAuth();')), context);
+    await context.bootstrapTelegramAuth();
+    assert.deepEqual(destinations, linked ? [] : ['/connect-account/telegram']);
+  }
+});
+
 test('the email mini-app verifies the code for the same address and closes after confirmation', async () => {
   for (const channel of ['telegram', 'max']) {
     const requests = [];

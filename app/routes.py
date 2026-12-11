@@ -918,6 +918,18 @@ def _send_messenger_notice(channel: str, messenger_id: int, *, linked: bool = Fa
     return True
 
 
+def _messenger_connection_required(channel: str, messenger_id: int, *, connect_in_app: bool):
+    if not connect_in_app:
+        _send_messenger_notice(channel, messenger_id)
+    platform = "Telegram" if channel == "telegram" else "MAX"
+    return jsonify({
+        "ok": False,
+        "error": f"Для этого {platform}-аккаунта не найдена привязанная учётная запись.",
+        "close_app": not connect_in_app,
+        "connect_required": True,
+    }), 404
+
+
 def _app_user_access_state(user: AppUser | None) -> dict:
     return build_user_access_state(user, trial_minutes_limit=_trial_calls_limit())
 
@@ -1751,7 +1763,11 @@ def telegram_picker():
         if _coerce_bool(character.get("is_active", True), default=True)
     ]
     items = [{**character, "link": url_for("main.miniapp", slug=character["slug"], source="telegram-miniapp")} for character in characters]
-    return render_template("telegram_picker.html", characters=items, telegram_auth_url=url_for("main.telegram_miniapp_auth"))
+    return render_template(
+        "telegram_picker.html", characters=items,
+        telegram_auth_url=url_for("main.telegram_miniapp_auth"),
+        connect_account_url=url_for("main.messenger_connect_page", channel="telegram"),
+    )
 
 
 @main_bp.get("/max/miniapp/<slug>")
@@ -1890,17 +1906,7 @@ def max_miniapp_auth():
     user = _find_app_user_by_max_user_id(max_user_id)
 
     if not user:
-        connect_in_app = payload.get("connect_in_app") is True
-        if not connect_in_app:
-            _send_messenger_notice("max", max_user_id)
-        return jsonify(
-            {
-                "ok": False,
-                "error": "Для этого MAX-аккаунта не найдена привязанная учётная запись.",
-                "close_app": not connect_in_app,
-                "connect_required": True,
-            }
-        ), 404
+        return _messenger_connection_required("max", max_user_id, connect_in_app=payload.get("connect_in_app") is True)
 
     _login_app_user(user)
     response = jsonify(
@@ -1951,14 +1957,9 @@ def telegram_miniapp_auth():
     user = _find_app_user_by_telegram_user_id(telegram_user_id)
 
     if not user:
-        _send_messenger_notice("telegram", telegram_user_id)
-        return jsonify(
-            {
-                "ok": False,
-                "error": "Для этого Telegram-аккаунта не найдена привязанная учётная запись.",
-                "close_app": True,
-            }
-        ), 404
+        return _messenger_connection_required(
+            "telegram", telegram_user_id, connect_in_app=payload.get("connect_in_app") is True,
+        )
 
     _login_app_user(user)
     return jsonify(

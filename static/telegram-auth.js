@@ -2,6 +2,7 @@ const tgAuthBody = document.body;
 const telegramAuthUrl = tgAuthBody.dataset.telegramAuthUrl;
 const telegramAuthMode = tgAuthBody.dataset.telegramAuthMode || "background";
 const telegramNextUrl = tgAuthBody.dataset.telegramNextUrl || window.location.href;
+const telegramConnectAccountUrl = tgAuthBody.dataset.telegramConnectAccountUrl;
 const telegramAuthStatus = document.getElementById("telegram-auth-status");
 
 const telegramWebApp = window.Telegram?.WebApp;
@@ -27,10 +28,15 @@ async function bootstrapTelegramAuth() {
       credentials: "same-origin",
       body: JSON.stringify({
         init_data: telegramWebApp.initData,
+        connect_in_app: Boolean(telegramConnectAccountUrl),
       }),
     });
     const payload = await response.json();
     if (!response.ok || !payload.ok) {
+      if (payload.connect_required && telegramConnectAccountUrl) {
+        window.location.replace(telegramConnectAccountUrl);
+        return;
+      }
       if (payload.close_app && telegramWebApp?.close) {
         telegramWebApp.close();
         return;

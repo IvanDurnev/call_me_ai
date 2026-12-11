@@ -6,7 +6,8 @@
     <title>Выберите персонажа</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='20260410tgpicker') }}">
   </head>
-  <body class="miniapp-page account-page" data-telegram-auth-url="{{ telegram_auth_url }}">
+  <body class="miniapp-page account-page" data-telegram-auth-url="{{ telegram_auth_url }}"
+        data-telegram-connect-account-url="{{ connect_account_url }}">
     <main class="call-shell account-shell">
       <section class="phone-frame">
         <div class="phone-screen account-screen">
@@ -47,6 +48,6 @@
       </section>
     </main>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="{{ url_for('static', filename='telegram-auth.js', v='20260412tgauth2') }}"></script>
+    <script src="{{ url_for('static', filename='telegram-auth.js', v='telegram-connect-account-1') }}"></script>
   </body>
 </html>

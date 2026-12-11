@@ -201,6 +201,24 @@ class MessengerConnectionTests(unittest.TestCase):
         notify.assert_not_called()
         self.assertIn("Пятизначный код из письма", self.client.get("/connect-account/max").text)
 
+    @patch("app.routes._send_messenger_notice")
+    def test_telegram_main_app_offers_the_form_only_for_an_unlinked_account(self, notify):
+        picker = self.client.get("/miniapp?source=telegram-miniapp")
+        self.assertIn('data-telegram-connect-account-url="/connect-account/telegram"', picker.text)
+        path = "/auth/telegram-miniapp"
+        data = {"init_data": self.signed_init_data("telegram"), "connect_in_app": True}
+        response = self.client.post(path, json=data)
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(response.json["connect_required"])
+        self.assertFalse(response.json["close_app"])
+        notify.assert_not_called()
+        self.assertIn("Пятизначный код из письма", self.client.get("/connect-account/telegram").text)
+        with self.app.app_context():
+            db.session.get(AppUser, 1).telegram_user_id = 7
+            db.session.commit()
+        self.assertTrue(self.client.post(path, json=data).json["ok"])
+        notify.assert_not_called()
+
     def test_max_start_command_links_the_sender_and_confirms(self):
         with self.client.session_transaction() as state:
             state["app_user_id"] = 1
