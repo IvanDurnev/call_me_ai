@@ -44,9 +44,10 @@ from .extensions import db
 from .max_miniapp_session import clear_max_miniapp_session, current_max_miniapp_user, set_max_miniapp_session
 from .messenger_links import CONNECT_ACCOUNT_LABEL, build_bot_start_url, build_connect_account_url, max_connect_account_button
 from .services.admin_users import build_admin_user_summaries
+from .services.bot_chat import BOT_LABELS, BOT_SETTINGS
 from .services.email_auth import MESSENGER_LINK_PURPOSE, consume_messenger_link_code, issue_messenger_registration_code
 from .services.openai_models import list_openai_models, supports_text_chat
-from .models import AdminUser, AppUser, CallSession, CorporatePage, ChatMessage, ChatOperation, Hero, MaxBotSettings, MobileAuthToken, PricingPlan, SubscriptionPurchase
+from .models import AdminUser, AppUser, CallSession, CorporatePage, ChatMessage, ChatOperation, Hero, MobileAuthToken, PricingPlan, SubscriptionPurchase
 from .services import (
     build_user_access_state,
     build_voice_library_payload,
@@ -2840,53 +2841,61 @@ def admin_heroes():
 @main_bp.route("/admin/chat-bots", methods=["GET", "POST"])
 @_admin_required(view_mode="html")
 def admin_chat_bots():
-    settings = db.session.get(MaxBotSettings, 1)
+    bot_settings = {platform: db.session.get(model, 1) for platform, model in BOT_SETTINGS.items()}
+    forms = {
+        platform: {
+            "hero": str(settings.hero_id) if settings and settings.hero_id else "",
+            "model": (settings.model or "") if settings else "",
+        }
+        for platform, settings in bot_settings.items()
+    }
     csrf_token = session.get("admin_chat_bots_csrf")
     if not csrf_token:
         csrf_token = session["admin_chat_bots_csrf"] = secrets.token_urlsafe(32)
-    error = None
-    status = 200
-    selected_hero = str(settings.hero_id) if settings and settings.hero_id else ""
-    selected_model = (settings.model or "") if settings else ""
+    errors = {}
     if request.method == "POST":
-        if not hmac.compare_digest(csrf_token, request.form.get("csrf_token", "")):
+        if not hmac.compare_digest(csrf_token.encode(), request.form.get("csrf_token", "").encode()):
             abort(400)
+        platform = request.form.get("platform", "max")
+        if platform not in BOT_SETTINGS:
+            abort(400)
+        settings_model = BOT_SETTINGS[platform]
+        settings = bot_settings[platform]
         selected_hero = request.form.get("hero_id", "").strip()
         selected_model = request.form.get("model", "").strip()
+        forms[platform] = {"hero": selected_hero, "model": selected_model}
         hero = None
         if re.fullmatch(r"[1-9][0-9]{0,9}", selected_hero) and int(selected_hero) <= 2147483647:
             hero = db.session.get(Hero, int(selected_hero))
         if selected_hero and (not hero or not hero.is_active):
-            error = "Выберите активного персонажа."
+            errors[platform] = "Выберите активного персонажа."
         elif selected_model and (
             not re.fullmatch(r"[a-zA-Z0-9._:-]{1,200}", selected_model) or not supports_text_chat(selected_model)
         ):
-            error = "Выберите модель OpenAI для текстового чата."
-        if error:
-            status = 400
-        else:
+            errors[platform] = "Выберите модель OpenAI для текстового чата."
+        if not errors:
             hero_id = hero.id if hero else None
             model = selected_model or None
             if settings:
                 settings.hero_id, settings.model = hero_id, model
             else:
-                db.session.add(MaxBotSettings(id=1, hero_id=hero_id, model=model))
+                db.session.add(settings_model(id=1, hero_id=hero_id, model=model))
             try:
                 db.session.commit()
             except IntegrityError:
                 db.session.rollback()
-                settings = db.session.get(MaxBotSettings, 1)
+                settings = db.session.get(settings_model, 1)
                 if settings is None:
                     raise
                 settings.hero_id, settings.model = hero_id, model
                 db.session.commit()
-            return redirect(url_for("main.admin_chat_bots", saved=1))
+            return redirect(url_for("main.admin_chat_bots", saved=platform))
     return render_template(
         "admin_chat_bots.html", admin_section="chat_bots",
         heroes=Hero.query.filter_by(is_active=True).order_by(Hero.sort_order, Hero.id).all(),
-        selected_hero=selected_hero, selected_model=selected_model,
-        csrf_token=csrf_token, saved=request.args.get("saved") == "1", error=error,
-    ), status
+        forms=forms, bot_labels=BOT_LABELS, csrf_token=csrf_token,
+        saved=request.args.get("saved"), errors=errors,
+    ), 400 if errors else 200
 
 
 @main_bp.get("/admin/pricing-plans")

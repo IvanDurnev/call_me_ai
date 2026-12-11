@@ -14,6 +14,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 
 from .account_linking import is_linked_messenger, link_telegram_account
 from .messenger_links import CONNECT_ACCOUNT_LABEL, build_connect_account_url, build_heroes_url, build_picker_url, build_voices_url
+from .services.bot_chat import complete_bot_reply, prepare_bot_reply
 
 
 telegram_bp = Blueprint("telegram", __name__)
@@ -119,13 +120,38 @@ async def command_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
-async def prompt_account_connection(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def handle_telegram_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_user or update.effective_user.is_bot or not update.effective_message:
         return
     flask_app = context.application.bot_data["flask_app"]
+    message = update.effective_message
     with flask_app.app_context():
-        if is_linked_messenger("telegram", update.effective_user.id):
+        linked = is_linked_messenger("telegram", update.effective_user.id)
+    if linked:
+        text = (message.text or message.caption or "").strip()
+        if not text or text.startswith("/"):
             return
+        dialog_key = f"user:{update.effective_user.id}"
+        message_id = f"{message.chat_id}:{message.message_id}"
+
+        def prepare():
+            with flask_app.app_context():
+                return prepare_bot_reply("telegram", dialog_key, message_id, lambda: text)
+
+        reply = await asyncio.to_thread(prepare)
+        if not reply:
+            return
+        turn_id, reply_text = reply
+        delivered = False
+        try:
+            await message.reply_text(reply_text)
+            delivered = True
+        except Exception as exc:
+            flask_app.logger.warning("Telegram bot could not send a reply (%s)", type(exc).__name__)
+        finally:
+            with flask_app.app_context():
+                complete_bot_reply("telegram", turn_id, delivered=delivered)
+        return
     await update.effective_message.reply_text(
         "Подключите бота к своему аккаунту по электронной почте.",
         reply_markup=build_connect_keyboard(flask_app),
@@ -154,7 +180,7 @@ def create_telegram_application(flask_app) -> Application:
     application.add_handler(CommandHandler("start", command_start))
     application.add_handler(CommandHandler("heroes", command_heroes))
     application.add_handler(CommandHandler("voices", command_voices))
-    application.add_handler(MessageHandler(filters.ChatType.PRIVATE & ~filters.StatusUpdate.ALL, prompt_account_connection))
+    application.add_handler(MessageHandler(filters.ChatType.PRIVATE & ~filters.StatusUpdate.ALL, handle_telegram_message))
     return application
 
 

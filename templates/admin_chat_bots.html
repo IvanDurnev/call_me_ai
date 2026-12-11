@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Чат-боты · Админка</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='yandex-voice-1') }}">
-    <script defer src="{{ url_for('static', filename='admin-chat-bots.js', v='1') }}"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='call.css', v='chat-bots-2') }}">
+    <script defer src="{{ url_for('static', filename='admin-chat-bots.js', v='2') }}"></script>
   </head>
   <body class="miniapp-page heroes-page">
     <main class="call-shell heroes-shell">
@@ -19,15 +19,19 @@
           </div>
           {% include "admin_nav.html" %}
 
-          <form method="post" class="hero-create-card">
-            <div class="hero-section-head"><h2>MAX</h2></div>
+          <p id="bot-model-status" role="status" hidden></p>
+          <div class="admin-chat-bot-grid">
+          {% for platform, label in bot_labels.items() %}
+          <form method="post" class="hero-create-card" aria-labelledby="bot-heading-{{ platform }}">
+            <div class="hero-section-head"><h2 id="bot-heading-{{ platform }}">{{ label }}</h2></div>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="platform" value="{{ platform }}">
             <label class="hero-field">
               <span>Отвечает в чат-бот</span>
               <select name="hero_id">
                 <option value="">Автоответы выключены</option>
                 {% for hero in heroes %}
-                  <option value="{{ hero.id }}"{% if selected_hero == hero.id|string %} selected{% endif %}>{{ hero.name }}</option>
+                  <option value="{{ hero.id }}"{% if forms[platform].hero == hero.id|string %} selected{% endif %}>{{ hero.name }}</option>
                 {% endfor %}
               </select>
             </label>
@@ -35,16 +39,17 @@
               <span>Модель ответа</span>
               <select name="model" data-bot-model data-models-url="{{ url_for('main.openai_models_api') }}" aria-describedby="bot-model-status">
                 <option value="">Модель персонажа по умолчанию</option>
-                {% if selected_model %}
-                  <option value="{{ selected_model }}" selected>{{ selected_model }}</option>
+                {% if forms[platform].model %}
+                  <option value="{{ forms[platform].model }}" selected>{{ forms[platform].model }}</option>
                 {% endif %}
               </select>
             </label>
-            <p id="bot-model-status" role="status" hidden></p>
-            {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-            {% if saved and not error %}<p role="status">Настройки сохранены.</p>{% endif %}
+            {% if errors.get(platform) %}<p role="alert">{{ errors[platform] }}</p>{% endif %}
+            {% if saved == platform and not errors %}<p role="status">Настройки сохранены.</p>{% endif %}
             <button type="submit" class="call-btn call-btn-primary">Сохранить</button>
           </form>
+          {% endfor %}
+          </div>
         </div>
       </section>
     </main>

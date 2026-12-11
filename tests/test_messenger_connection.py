@@ -18,7 +18,7 @@ from app.extensions import db
 from app.max_bot import create_max_bot
 from app.models import AppUser, EmailCode
 from app.routes import main_bp
-from app.telegram_bot import command_start, prompt_account_connection
+from app.telegram_bot import command_start, handle_telegram_message
 
 
 class MessengerConnectionTests(unittest.TestCase):
@@ -164,7 +164,7 @@ class MessengerConnectionTests(unittest.TestCase):
             effective_chat=SimpleNamespace(type="private"),
             effective_message=message,
         )
-        for handler in (command_start, prompt_account_connection):
+        for handler in (command_start, handle_telegram_message):
             asyncio.run(handler(update, context))
             keyboard = message.reply_text.call_args.kwargs["reply_markup"]
             button = keyboard.inline_keyboard[0][0]

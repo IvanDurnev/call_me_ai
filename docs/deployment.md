@@ -109,6 +109,10 @@ The MAX mini-app entry URL must open `/max/miniapp` so it can route
 `connect_account` launches to the email form. Set `TG_WEBHOOK_SECRET` when
 using Telegram webhooks and register the same secret with Telegram.
 
+The Telegram chatbot has its own responder settings and text conversation context.
+Run `venv/bin/python -m scripts.prepare_telegram_bot_chat_schema` before reloading
+the web workers and restarting `call_me_ai_telegram_polling`.
+
 ## Games subdomains (2026-11-06)
 
 `https://games.domovoice.ai/` and `https://www.games.domovoice.ai/` serve the

@@ -1695,6 +1695,13 @@ body {
   gap: 14px;
 }
 
+.admin-chat-bot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
 .hero-tab {
   width: 100%;
   border: 1px solid var(--line);

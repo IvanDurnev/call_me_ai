@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from flask import Flask
 
 from app.extensions import db
 from app.max_bot import create_max_bot, max_bp
-from app.models import AdminUser, AppUser, Hero, MaxBotSettings, MaxBotTurn
+from app.models import AdminUser, AppUser, Hero, MaxBotSettings, MaxBotTurn, TelegramBotSettings, TelegramBotTurn
 from app.routes import main_bp
 from app.services.max_bot_media import MediaUnavailable, _download, prepare_user_message
+from app.telegram_bot import handle_telegram_message
 
 
 class MaxBotChatTests(unittest.TestCase):
@@ -34,7 +36,7 @@ class MaxBotChatTests(unittest.TestCase):
                 Hero(id=11, slug="first", name="Первый"),
                 Hero(id=12, slug="second", name="Второй"),
                 Hero(id=13, slug="inactive", name="Скрытый", is_active=False),
-                AppUser(name="Первый", email="max7@example.test", phone="", max_user_id=7),
+                AppUser(name="Первый", email="max7@example.test", phone="", max_user_id=7, telegram_user_id=7),
                 AppUser(name="Второй", email="max8@example.test", phone="", max_user_id=8),
             ])
             db.session.commit()
@@ -66,6 +68,8 @@ class MaxBotChatTests(unittest.TestCase):
             state["admin_user_id"] = 1
         response = self.client.get(path)
         self.assertIn("Отвечает в чат-бот", response.text)
+        self.assertIn('<h2 id="bot-heading-telegram">Telegram</h2>', response.text)
+        self.assertEqual(response.text.count("data-bot-model"), 2)
         self.assertNotIn("Скрытый", response.text)
         self.assertEqual(self.client.post(path, data={"hero_id": "11"}).status_code, 400)
         with self.client.session_transaction() as state:
@@ -75,9 +79,52 @@ class MaxBotChatTests(unittest.TestCase):
             self.assertEqual(result.status_code, 302)
         response = self.client.post(path, data={"csrf_token": csrf, "hero_id": "13"})
         self.assertEqual(response.status_code, 400)
+        telegram = self.client.post(path, data={
+            "csrf_token": csrf, "platform": "telegram", "hero_id": "11", "model": "gpt-4o-mini",
+        })
+        self.assertEqual(telegram.status_code, 302)
+        self.assertIn("saved=telegram", telegram.location)
         with self.app.app_context():
             settings = MaxBotSettings.query.one()
             self.assertEqual((settings.hero_id, settings.model), (12, "gpt-4.1-mini"))
+            telegram_settings = TelegramBotSettings.query.one()
+            self.assertEqual((telegram_settings.hero_id, telegram_settings.model), (11, "gpt-4o-mini"))
+
+    @patch("app.routes._generate_text_chat_reply", return_value="Ответ")
+    def test_telegram_uses_its_own_model_and_retains_only_its_own_context(self, generate):
+        reply_text = AsyncMock()
+        context = SimpleNamespace(application=SimpleNamespace(bot_data={"flask_app": self.app}))
+
+        def telegram_message(message_id, text):
+            update = SimpleNamespace(
+                effective_user=SimpleNamespace(id=7, is_bot=False),
+                effective_message=SimpleNamespace(
+                    chat_id=7, message_id=message_id, text=text, caption=None, reply_text=reply_text,
+                ),
+            )
+            asyncio.run(handle_telegram_message(update, context))
+
+        telegram_message(1, "Автоответы выключены")
+        generate.assert_not_called()
+        self._select_hero()
+        with self.app.app_context():
+            db.session.add(TelegramBotSettings(id=1, hero_id=11, model="gpt-4o-mini"))
+            db.session.commit()
+        with patch("app.max_bot.MaxHeaderClient", return_value=Mock()):
+            create_max_bot(self.app).handle_update(self._message("max-1", "Контекст MAX"))
+        telegram_message(2, "Контекст Telegram")
+        self.assertEqual(generate.call_args.kwargs["normalized_messages"], [{"role": "user", "content": "Контекст Telegram"}])
+        self.assertEqual(generate.call_args.kwargs["model"], "gpt-4o-mini")
+        telegram_message(3, "Помнишь?")
+        telegram_message(3, "Помнишь?")
+        self.assertEqual(reply_text.await_count, 2)
+        self.assertEqual(
+            [message["content"] for message in generate.call_args.kwargs["normalized_messages"]],
+            ["Контекст Telegram", "Ответ", "Помнишь?"],
+        )
+        with self.app.app_context():
+            self.assertEqual(MaxBotTurn.query.count(), 1)
+            self.assertEqual(TelegramBotTurn.query.count(), 2)
 
     @patch("app.routes._generate_text_chat_reply", return_value="Помню.")
     def test_context_survives_bot_restart_and_is_isolated_by_dialog_and_hero(self, generate):

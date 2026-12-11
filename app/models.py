@@ -136,14 +136,25 @@ class Hero(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
-class MaxBotSettings(db.Model):
+class BotSettings(db.Model):
+    __abstract__ = True
+
     id = db.Column(db.Integer, primary_key=True)
     hero_id = db.Column(db.Integer, db.ForeignKey("hero.id", ondelete="SET NULL"), nullable=True)
     model = db.Column(db.String(200), nullable=True)
+
+
+class MaxBotSettings(BotSettings):
     __table_args__ = (db.CheckConstraint("id = 1", name="ck_max_bot_settings_singleton"),)
 
 
-class MaxBotTurn(db.Model):
+class TelegramBotSettings(BotSettings):
+    __table_args__ = (db.CheckConstraint("id = 1", name="ck_telegram_bot_settings_singleton"),)
+
+
+class BotTurn(db.Model):
+    __abstract__ = True
+
     id = db.Column(db.Integer, primary_key=True)
     message_id = db.Column(db.String(255), nullable=False, unique=True)
     dialog_key = db.Column(db.String(64), nullable=False)
@@ -152,7 +163,14 @@ class MaxBotTurn(db.Model):
     reply_text = db.Column(db.Text, nullable=True)
     sent_at = db.Column(db.DateTime, nullable=True)
     claimed_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class MaxBotTurn(BotTurn):
     __table_args__ = (db.Index("ix_max_bot_turn_dialog_hero_id", "dialog_key", "character_slug", "id"),)
+
+
+class TelegramBotTurn(BotTurn):
+    __table_args__ = (db.Index("ix_telegram_bot_turn_dialog_hero_id", "dialog_key", "character_slug", "id"),)
 
 
 class CallSession(db.Model):
