@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from werkzeug.utils import secure_filename
 
 from .services.chat_sync import begin_operation, retry_operation, merge_legacy_messages, ChatBusyError
-from .account_linking import link_max_account, link_telegram_account
+from .account_linking import build_link_payload, link_max_account, link_telegram_account, unlink_account
 from .characters import (
     build_realtime_session_config,
     build_corporate_call_instructions,
@@ -76,6 +76,7 @@ TEXT_FILE_EXTENSIONS = {".txt", ".md", ".markdown", ".json", ".csv", ".yaml", ".
 IMAGE_FILE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 ADMIN_SESSION_KEY = "admin_user_id"
 APP_USER_SESSION_KEY = "app_user_id"
+ACCOUNT_CHANNEL_CSRF_KEY = "account_channel_csrf"
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 PRICING_PLAN_KINDS = {"call_package", "unlimited"}
 EMAIL_SPAM_HINT = "Если не видите письмо во входящих, проверьте папку СПАМ."
@@ -502,12 +503,15 @@ def _current_mobile_user() -> AppUser | None:
 
 
 def _login_app_user(user: AppUser) -> None:
+    if session.get(APP_USER_SESSION_KEY) != user.id:
+        session.pop(ACCOUNT_CHANNEL_CSRF_KEY, None)
     session.permanent = True
     session[APP_USER_SESSION_KEY] = user.id
 
 
 def _logout_app_user() -> None:
     session.pop(APP_USER_SESSION_KEY, None)
+    session.pop(ACCOUNT_CHANNEL_CSRF_KEY, None)
 
 
 def _find_app_user_by_email(email: str) -> AppUser | None:
@@ -1675,11 +1679,10 @@ def _render_index(platform: str):
 
     auth_url = url_for("main.login_email", next=request.url)
     if current_user:
-        deeplink_value = f"user_id_{current_user.user_uuid}"
         if telegram_bot_link:
-            telegram_bot_link = _append_start_param(telegram_bot_link, deeplink_value)
+            telegram_bot_link = _append_start_param(telegram_bot_link, build_link_payload(current_user, "telegram"))
         if max_bot_link:
-            max_bot_link = _append_start_param(max_bot_link, deeplink_value)
+            max_bot_link = _append_start_param(max_bot_link, build_link_payload(current_user, "max"))
     else:
         telegram_bot_link = auth_url
         max_bot_link = auth_url
@@ -1932,14 +1935,11 @@ def max_miniapp_auth():
     if not max_user_id:
         return jsonify({"ok": False, "error": "MAX не передал user.id."}), 400
 
-    linked_user = None
     start_param = (launch_data.get("start_param") or "").strip()
     if start_param:
-        linked_user = link_max_account(payload=start_param, max_user_id=max_user_id)
+        link_max_account(payload=start_param, max_user_id=max_user_id)
 
     user = _find_app_user_by_max_user_id(max_user_id)
-    if not user and linked_user:
-        user = AppUser.query.filter_by(id=linked_user["id"]).first() if linked_user.get("id") else None
 
     if not user:
         _send_max_registration_message(max_user_id)
@@ -1980,18 +1980,15 @@ def telegram_miniapp_auth():
     if not telegram_user_id:
         return jsonify({"ok": False, "error": "Telegram не передал user.id."}), 400
 
-    linked_user = None
     start_param = (launch_data.get("start_param") or "").strip()
     if start_param:
-        linked_user = link_telegram_account(
+        link_telegram_account(
             payload=start_param,
             telegram_user_id=telegram_user_id,
             telegram_username=user_payload.get("username"),
         )
 
     user = _find_app_user_by_telegram_user_id(telegram_user_id)
-    if not user and linked_user:
-        user = AppUser.query.filter_by(id=linked_user["id"]).first() if linked_user.get("id") else None
 
     if not user:
         _send_telegram_registration_message(telegram_user_id)
@@ -2408,6 +2405,9 @@ def account():
     _sync_pending_subscription_purchases(user)
     access_state = _app_user_access_state(user)
     pricing_plans = [_serialize_pricing_plan(plan) for plan in _list_pricing_plans(include_inactive=False)]
+    channel_csrf = session.get(ACCOUNT_CHANNEL_CSRF_KEY)
+    if not channel_csrf:
+        channel_csrf = session[ACCOUNT_CHANNEL_CSRF_KEY] = secrets.token_urlsafe(32)
 
     return render_template(
         "account.html",
@@ -2434,7 +2434,23 @@ def account():
             )
         ),
         pricing_plans=pricing_plans,
-    )
+        channel_csrf=channel_csrf,
+    ), 200, {"Cache-Control": "no-store"}
+
+
+@main_bp.post("/account/channels/<any(telegram,max):channel>/unlink")
+def account_unlink_channel(channel: str):
+    user = _current_app_user()
+    account_url = url_for("main.account")
+    if not user:
+        return redirect(url_for("main.login_email", next=account_url))
+    if not user.email_verified:
+        return redirect(url_for("main.verify_email", email=user.email, purpose="verify_email", next=account_url))
+    csrf_token = session.get(ACCOUNT_CHANNEL_CSRF_KEY, "")
+    if not csrf_token or not hmac.compare_digest(csrf_token.encode(), request.form.get("csrf_token", "").encode()):
+        abort(400)
+    unlink_account(user, channel)
+    return redirect(url_for("main.account", _anchor="account-connections"), code=303)
 
 
 @main_bp.post("/account/logout")

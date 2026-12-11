@@ -1310,6 +1310,26 @@ body {
   justify-self: start;
 }
 
+.account-channel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.account-channel-row .voice-meta {
+  flex: 1 1 120px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.account-channel-unlink {
+  min-height: 36px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+
 .account-subscription-card {
   width: 100%;
 }

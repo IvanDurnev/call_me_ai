@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask
 
+from app.account_linking import build_link_payload, link_max_account, link_telegram_account
 from app.routes import main_bp
 from app.extensions import db
 from app.models import AppUser, CallSession, Hero, SubscriptionPurchase
@@ -228,6 +229,66 @@ class MiniappPickerVisibilityTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(urlsplit(response.headers["Location"]).path, "/login")
+
+    def test_account_unlinks_each_channel_and_revokes_its_old_link(self):
+        with self.app.app_context():
+            user = db.session.get(AppUser, 7)
+            user.telegram_user_id, user.telegram_username, user.max_user_id = 101, "telegram_name", 201
+            db.session.commit()
+            stable_uuid = user.user_uuid
+            old_link = build_link_payload(user, "telegram")
+        with self.client.session_transaction() as state:
+            state["app_user_id"] = 7
+        account = self.client.get("/account")
+        self.assertIn('aria-label="Отвязать Telegram"', account.text)
+        self.assertIn('aria-label="Отвязать MAX"', account.text)
+        with self.client.session_transaction() as state:
+            csrf = state["account_channel_csrf"]
+
+        telegram_url = "/account/channels/telegram/unlink"
+        self.assertEqual(self.client.post(telegram_url).status_code, 400)
+        self.assertEqual(self.client.get(telegram_url).status_code, 405)
+        response = self.client.post(telegram_url, data={"csrf_token": csrf}, follow_redirects=True)
+        self.assertEqual(response.history[0].status_code, 303)
+        self.assertNotIn('aria-label="Отвязать Telegram"', response.text)
+        self.assertIn('aria-label="Отвязать MAX"', response.text)
+        with self.app.app_context():
+            user = db.session.get(AppUser, 7)
+            self.assertIsNone(user.telegram_user_id)
+            self.assertIsNone(user.telegram_username)
+            self.assertEqual(user.max_user_id, 201)
+            self.assertEqual(user.user_uuid, stable_uuid)
+            self.assertEqual(build_link_payload(user, "max"), old_link)
+            telegram_link = build_link_payload(user, "telegram")
+            self.assertNotEqual(telegram_link, old_link)
+            self.assertIsNone(link_telegram_account(payload=old_link, telegram_user_id=101, telegram_username="telegram_name"))
+            self.assertIsNotNone(link_telegram_account(payload=telegram_link, telegram_user_id=101, telegram_username="telegram_name"))
+
+        response = self.client.post("/account/channels/max/unlink", data={"csrf_token": csrf}, follow_redirects=True)
+        self.assertIn('aria-label="Отвязать Telegram"', response.text)
+        self.assertNotIn('aria-label="Отвязать MAX"', response.text)
+        with self.app.app_context():
+            user = db.session.get(AppUser, 7)
+            self.assertIsNone(user.max_user_id)
+            self.assertEqual(user.telegram_user_id, 101)
+            self.assertEqual(build_link_payload(user, "telegram"), telegram_link)
+            max_link = build_link_payload(user, "max")
+            self.assertIsNone(link_max_account(payload=old_link, max_user_id=201))
+            self.assertIsNotNone(link_max_account(payload=max_link, max_user_id=201))
+
+    def test_account_unlink_requires_verified_session(self):
+        path = "/account/channels/telegram/unlink"
+        self.assertTrue(self.client.post(path).location.startswith("/login"))
+        with self.client.session_transaction() as state:
+            state["app_user_id"] = 7
+        with self.app.app_context():
+            user = db.session.get(AppUser, 7)
+            user.telegram_user_id = 101
+            user.email_verified = False
+            db.session.commit()
+        self.assertIn("verify", self.client.post(path).location)
+        with self.app.app_context():
+            self.assertEqual(db.session.get(AppUser, 7).telegram_user_id, 101)
 
     def test_anonymous_web_messenger_redirects_to_login(self) -> None:
         response = self.client.get("/web")

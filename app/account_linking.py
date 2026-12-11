@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import uuid
+
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
 from .extensions import db
@@ -7,6 +10,7 @@ from .models import AppUser
 
 
 DEEPLINK_PREFIX = "user_id_"
+LINK_FIELDS = {"telegram": AppUser.telegram_link_uuid, "max": AppUser.max_link_uuid}
 
 
 def extract_user_uuid_from_payload(payload: str | None) -> str | None:
@@ -15,6 +19,33 @@ def extract_user_uuid_from_payload(payload: str | None) -> str | None:
         return None
     user_uuid = value.removeprefix(DEEPLINK_PREFIX).strip()
     return user_uuid or None
+
+
+def build_link_payload(user: AppUser, channel: str) -> str:
+    return DEEPLINK_PREFIX + (getattr(user, LINK_FIELDS[channel].key) or user.user_uuid)
+
+
+def _find_link_owner(token: str, channel: str) -> AppUser | None:
+    link_uuid = LINK_FIELDS[channel]
+    return AppUser.query.filter(or_(
+        link_uuid == token,
+        and_(link_uuid.is_(None), AppUser.user_uuid == token),
+    )).with_for_update().first()
+
+
+def unlink_account(user: AppUser, channel: str) -> None:
+    user = AppUser.query.filter_by(id=user.id).populate_existing().with_for_update().one()
+    if channel == "telegram":
+        if not user.telegram_user_id:
+            return
+        user.telegram_user_id = None
+        user.telegram_username = None
+    elif channel == "max":
+        if not user.max_user_id:
+            return
+        user.max_user_id = None
+    setattr(user, LINK_FIELDS[channel].key, str(uuid.uuid4()))
+    db.session.commit()
 
 
 def _serialize_linked_user(user: AppUser) -> dict[str, str | int | None]:
@@ -32,8 +63,9 @@ def link_telegram_account(*, payload: str | None, telegram_user_id: int | None, 
         return None
 
     try:
-        user = AppUser.query.filter_by(user_uuid=user_uuid).first()
+        user = _find_link_owner(user_uuid, "telegram")
         if not user:
+            db.session.rollback()
             return None
 
         user.telegram_user_id = telegram_user_id
@@ -51,8 +83,9 @@ def link_max_account(*, payload: str | None, max_user_id: int | None) -> dict[st
         return None
 
     try:
-        user = AppUser.query.filter_by(user_uuid=user_uuid).first()
+        user = _find_link_owner(user_uuid, "max")
         if not user:
+            db.session.rollback()
             return None
 
         user.max_user_id = max_user_id

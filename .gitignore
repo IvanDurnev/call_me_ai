@@ -59,5 +59,6 @@ migrations/versions/*
 !migrations/versions/4c5d6e7f8a9b_add_corporate_call_instructions.py
 !migrations/versions/5d6e7f8a9b0c_add_corporate_branding.py
 !migrations/versions/6e7f8a9b0c1d_add_max_bot_chat.py
+!migrations/versions/7f8a9b0c1d2e_add_messenger_link_uuids.py
 
 .claude/

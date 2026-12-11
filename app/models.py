@@ -33,6 +33,8 @@ class AppUser(db.Model):
     telegram_user_id = db.Column(db.BigInteger, nullable=True, unique=True, index=True)
     telegram_username = db.Column(db.String(255), nullable=True)
     max_user_id = db.Column(db.BigInteger, nullable=True, unique=True, index=True)
+    telegram_link_uuid = db.Column(db.String(36), nullable=True, unique=True, index=True)
+    max_link_uuid = db.Column(db.String(36), nullable=True, unique=True, index=True)
     consent_to_personal_data = db.Column(db.Boolean, nullable=False, default=False)
     consented_at = db.Column(db.DateTime, nullable=True)
     email_verified = db.Column(db.Boolean, nullable=False, default=False)

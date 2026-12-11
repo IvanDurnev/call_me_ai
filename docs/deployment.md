@@ -100,6 +100,11 @@ can override the default models for reading attachments and transcribing audio.
 When using webhooks instead of polling, set `MAX_WEBHOOK_SECRET` and register the
 same secret with MAX.
 
+Unlinking Telegram and MAX revokes the existing linking URL for that channel.
+On an existing production database, run
+`APP_ENABLE_RECURRING_WORKER=false venv/bin/python -m scripts.prepare_messenger_link_schema`
+before reloading the web workers and restarting both messenger polling services.
+
 ## Games subdomains (2026-11-06)
 
 `https://games.domovoice.ai/` and `https://www.games.domovoice.ai/` serve the
