@@ -90,7 +90,12 @@ def _reply(dialog_key: str, message_id: str, mid: str, chat_id: int | None, user
         db.session.commit()
 
     try:
-        payload = {"text": reply_text, "attachments": [], "link": {"type": "reply", "mid": mid} if mid else None}
+        payload = {
+            "text": reply_text,
+            "format": "markdown",
+            "attachments": [],
+            "link": {"type": "reply", "mid": mid} if mid else None,
+        }
         if chat_id is not None:
             api.send_message(chat_id=chat_id, body=payload)
         else:

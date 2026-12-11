@@ -114,7 +114,7 @@ class MaxBotChatTests(unittest.TestCase):
         self.app.config["MAX_BOT_MODE"] = "polling"
         self.assertEqual(self.client.post("/max/webhook").status_code, 204)
 
-    @patch("app.routes._generate_text_chat_reply", return_value="Готовый ответ")
+    @patch("app.routes._generate_text_chat_reply", return_value="**Готовый ответ**")
     def test_repeated_delivery_can_send_a_saved_reply_after_a_send_failure(self, generate):
         self._select_hero()
         api = Mock()
@@ -127,6 +127,10 @@ class MaxBotChatTests(unittest.TestCase):
             bot.handle_update(message)
         generate.assert_called_once()
         self.assertEqual(api.send_message.call_count, 2)
+        for call in api.send_message.call_args_list:
+            body = call.kwargs["body"]
+            self.assertEqual(body["format"], "markdown")
+            self.assertEqual(body["text"], "**Готовый ответ**")
         with self.app.app_context():
             self.assertIsNotNone(MaxBotTurn.query.one().sent_at)
 
